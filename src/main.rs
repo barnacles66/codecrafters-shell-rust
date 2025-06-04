@@ -18,13 +18,20 @@ fn main() -> ExitCode {
         }
 
         let trimmed = input.trim();
-        let mut separated = trimmed.split_whitespace();
-        if "exit" == separated.next().unwrap() {
+        let pos = match trimmed.find(char::is_whitespace) {
+            Some(pos) => pos,
+            None => 0,
+        };
+        let (first, rest) = trimmed.split_at(pos);
+
+        if "exit" == first {
             return ExitCode::from(0); 
+        } else if "echo" == first {
+            println!("{}", rest.trim_start());
+        } else {
+            println!("{}: command not found", trimmed);
         }
 
-
-        println!("{}: command not found", trimmed);
         input.clear();
     }
 }
