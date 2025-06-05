@@ -1,6 +1,6 @@
 #[allow(unused_imports)]
 use std::io::{self, Write};
-use std::process::ExitCode;
+use std::process::{ExitCode, Command};
 use std::env;
 use std::fs;
 
@@ -13,8 +13,32 @@ fn get_first_rest(buffer: &str) -> (&str, &str) {
     buffer.split_at(pos)
 }
 
-fn process_unknown(trimmed: &str) {
-    println!("{}: command not found", trimmed);
+fn process_cmdline(first: &str, rest: &str) {
+    let mut cmd = Command::new(first);
+
+    rest.split(char::is_whitespace)
+        .for_each(|arg| {
+            cmd.arg(arg);
+        });
+
+    let mut child = match cmd.spawn() {
+        Ok(ch) => ch,
+        Err(e) => {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                println!("{}: command not found", first);
+            } else {
+                println!("{e}");
+            }
+            return;
+        }
+    };
+
+    match child.wait() {
+        Ok(_) => (),
+        Err(e) => {
+            println!("{e}");
+        },
+    }
 }
 
 fn process_exit(_rest: &str) {
@@ -22,23 +46,12 @@ fn process_exit(_rest: &str) {
 }
 
 fn process_echo(rest: &str) {
-    let rest = rest.trim();
     if rest.is_empty() {
         return;
     }
 
     println!("{}", rest);
 }
-
-/*
-fn not_dir(entry: &fs::DirEntry) -> bool {
-    !entry.metadata().unwrap().is_dir()
-}
-
-fn is_exe(_entry: &fs::DirEntry) -> bool {
-    true
-}
-*/
 
 fn find_file(file_name: &str) -> Option<fs::DirEntry> {
     let path_value = match env::var("PATH") {
@@ -51,12 +64,10 @@ fn find_file(file_name: &str) -> Option<fs::DirEntry> {
 
 
     let it = path_value.split(":")
-        .map(|path| fs::read_dir(path))
-        .filter(|res| res.is_ok())
-        .map(|res| res.unwrap())
+        .map(fs::read_dir)
+        .filter_map(|res| res.ok())
         .flatten()
-        .filter(|res| res.is_ok())
-        .map(|res| res.unwrap())
+        .filter_map(|res| res.ok())
         .filter(|dir_entry| 
             match dir_entry.metadata() {
                 Ok(m) => !m.is_dir(),
@@ -103,13 +114,13 @@ fn main() -> ExitCode {
         }
 
         let (first, rest) = get_first_rest(&input);
-        let first = first.trim();
+        let (first, rest) = (first.trim(), rest.trim());
         
         match first {
             "exit" => process_exit(rest),
             "echo" => process_echo(rest),
             "type" => process_type(rest),
-            _ => process_unknown(trimmed),
+            _ => process_cmdline(first, rest),
         }
 
         input.clear();
