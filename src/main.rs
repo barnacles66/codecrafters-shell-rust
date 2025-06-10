@@ -27,6 +27,7 @@ struct StateMachine {
     state: i32,
     tokens: Vec<(TokenType, String)>,
     args: Vec<String>,
+    saw_bspace: bool, /* backspace */
 }
 
 impl StateMachine {
@@ -35,6 +36,7 @@ impl StateMachine {
             state: 0,
             tokens: Vec::<(TokenType, String)>::new(),
             args: Vec::<String>::new(),
+            saw_bspace: false,
         }
     }
 
@@ -47,7 +49,8 @@ impl StateMachine {
         token.clear();
     }
 
-    fn handle_space(&mut self, ch: char, token: &mut String) {
+    fn handle_space(&mut self, token: &mut String) {
+        let ch = ' ';
         match self.state {
             0 => {
                 self.set_state(1, ch);
@@ -82,10 +85,12 @@ impl StateMachine {
         }
     }
 
-    fn handle_squote(&mut self, ch: char, token: &mut String) {
+    fn handle_squote(&mut self, token: &mut String) {
+        let ch = '\'';
+
         match self.state {
             0 => {
-                self.set_state(2, ch);
+                  self.set_state(2, ch);
             },
             1 => {
                 self.add_token(Space, &mut "".to_string());
@@ -114,10 +119,10 @@ impl StateMachine {
                 eprintln!("Received single-quote in unknown state: {}", self.state);
             },
         }
-
     }
 
     fn handle_other(&mut self, ch: char, token: &mut String) {
+        self.saw_bspace_off();
         match self.state {
             0 => {
                 token.push(ch);
@@ -166,7 +171,9 @@ impl StateMachine {
                 eprintln!("Err: dropping partly single-quoted string: {}", token);
             },
             5 => {},
-            6 => {},
+            6 => {
+                eprintln!("Err: dropping partly double-quoted string: {}", token);
+            },
             _ => {
                 eprintln!("Received end-of-string in unknown state: {}", self.state);
             },
@@ -175,7 +182,8 @@ impl StateMachine {
         self.add_token(Space, &mut "".to_string());
     }
 
-    fn handle_dquote(&mut self, ch: char, token: &mut String) {
+    fn handle_dquote(&mut self, token: &mut String) {
+        let ch = '"';
         match self.state {
             0 => {
                 self.set_state(5, ch);
@@ -210,6 +218,25 @@ impl StateMachine {
 
     }
 
+    fn saw_bspace_off(&mut self) {
+        self.saw_bspace = false;
+    }
+
+    fn handle_bspace(&mut self, _token: &mut String) {
+        let ch = '\\';
+
+        self.set_state(self.state, ch);
+        self.saw_bspace = true;
+    }
+
+    fn is_quoted_state (&mut self) -> bool {
+        self.state == 2 ||
+            self.state == 4 ||
+            self.state == 5 ||
+            self.state == 6
+    }
+
+
     fn process_input(&mut self, rest: &str) {
 
         let mut token = String::with_capacity(15);
@@ -217,10 +244,16 @@ impl StateMachine {
         //println!("rest: {rest}");
 
         for ch in rest.chars() {
+            if self.saw_bspace || (ch == '\\' && self.is_quoted_state()) {
+                self.handle_other(ch, &mut token);
+                continue;
+            }
+
             match ch {
-                ' '  => self.handle_space(ch, &mut token),
-                '\'' => self.handle_squote(ch, &mut token),
-                '\"' => self.handle_dquote(ch, &mut token),
+                ' '  => self.handle_space(&mut token),
+                '\'' => self.handle_squote(&mut token),
+                '\"' => self.handle_dquote(&mut token),
+                '\\' => self.handle_bspace(&mut token),
                 _ => self.handle_other(ch, &mut token),
             }
         }
