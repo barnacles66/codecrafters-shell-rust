@@ -15,217 +15,253 @@ fn get_first_rest(buffer: &str) -> (&str, &str) {
 
 #[derive (Debug)]
 enum TokenType {
-    SpStr,
-    SqStr,
+    SpStr, /* unquoted string */
+    SqStr, /* single-quoted string */
+    DqStr, /* double-quoted string */
     Space,
 }
 use TokenType::*;
 
-fn set_state(state: &mut i32, new_state: i32, _ch: char) {
-    *state = new_state;
-    //println!("{ch}: moving to {new_state}");
+#[derive(Debug)]
+struct StateMachine {
+    state: i32,
+    tokens: Vec<(TokenType, String)>,
+    args: Vec<String>,
 }
 
-fn add_token(v: &mut Vec<(TokenType, String)>, token_type: TokenType, token: &mut String) {
-    //println!("Added {} of type {:?}", token, token_type);
-    v.push( (token_type, token.clone()) );
-    token.clear();
-}
+impl StateMachine {
+    fn new() -> Self {
+        Self {
+            state: 0,
+            tokens: Vec::<(TokenType, String)>::new(),
+            args: Vec::<String>::new(),
+        }
+    }
 
-fn get_tokens(rest: &str) -> Vec<(TokenType, String)> {
-    let mut state = 0;
+    fn set_state(&mut self, state: i32, _ch: char) {
+        self.state = state;
+    }
 
-    let mut token = String::with_capacity(15);
-    let mut v = Vec::<(TokenType, String)>::new();
+    fn add_token(&mut self, token_type: TokenType, token: &mut String) {
+        self.tokens.push( (token_type, token.clone()) );
+        token.clear();
+    }
 
-    //println!("rest: {rest}");
-
-    for ch in rest.chars() {
-        match ch {
-            ' '  => {
-                match state {
-                    0 => {
-                        set_state(&mut state, 1, ch);
-                    },
-                    1 => {
-                        set_state(&mut state, 1, ch);
-                    },
-                    2 => {
-                        token.push(ch);
-                        set_state(&mut state, 4, ch);
-                    },
-                    3 => {
-                        v.push( (SpStr, token.clone()) );
-                        token.clear();
-                        set_state(&mut state, 1, ch);
-                        //println!("Added SpStr");
-                    },
-                    4 => {
-                        token.push(ch);
-                        set_state(&mut state, 4, ch);
-                    },
-                    _ => {
-                        //println!("Unexpected: got space in {state}");
-                    },
-                }
+    fn handle_space(&mut self, ch: char, token: &mut String) {
+        match self.state {
+            0 => {
+                self.set_state(1, ch);
             },
-            '\'' => {
-                match state {
-                    0 => {
-                        set_state(&mut state, 2, ch);
-                    },
-                    1 => {
-                        add_token(&mut v, Space, &mut "".to_string());
-                        set_state(&mut state, 2, ch);
-                    },
-                    2 => {
-                        set_state(&mut state, 0, ch);
-                    },
-                    3 => {
-                        add_token(&mut v, SpStr, &mut token);
-                        set_state(&mut state, 2, ch);
-                    },
-                    4 => {
-                        add_token(&mut v, SqStr, &mut token);
-                        set_state(&mut state, 0, ch);
-                    },
-                    _ => {
-                        println!("Unexpected: got single-quote in {state}");
-                    },
-                }
+            1 => {
+                self.set_state(1, ch);
+            },
+            2 => {
+                token.push(ch);
+                self.set_state(4, ch);
+            },
+            3 => {
+                self.add_token(SpStr, token);
+                self.set_state(1, ch);
+                //println!("Added SpStr");
+            },
+            4 => {
+                token.push(ch);
+                self.set_state(4, ch);
+            },
+            5 => {
+                token.push(ch);
+                self.set_state(6, ch);
+            },
+            6 => {
+                token.push(ch);
+                self.set_state(6, ch);
             },
             _ => {
-                match state {
-                    0 => {
-                        token.push(ch);
-                        set_state(&mut state, 3, ch);
-                    },
-                    1 => {
-                        add_token(&mut v, Space, &mut "".to_string());
-                        set_state(&mut state, 3, ch);
-                        token.push(ch);
-                    },
-                    2 => {
-                        token.push(ch);
-                        set_state(&mut state, 4, ch);
-                    },
-                    3 => {
-                        token.push(ch);
-                        set_state(&mut state, 3, ch);
-                    },
-                    4 => {
-                        token.push(ch);
-                        set_state(&mut state, 4, ch);
-                    },
-                    _ => {
-                        println!("Unexpected: got {ch} in {state}");
-                    },
-                }
+                eprintln!("Received space in unknown state: {}", self.state);
             },
         }
     }
 
-    /* On end of string */
-    match state {
-        0 => {},
-        1 => {},
-        2 => {},
-        3 => {
-            v.push( (SpStr, token.clone()) );
-            token.clear();
-        },
-        4 => {},
-        _ => {},
-    }
-
-    add_token(&mut v, Space, &mut "".to_string());
-
-    v
-
-}
-
-/*
-fn get_squote_args<'a>(rest: &'a str) -> Vec<&'a str> {
-
-    let mut v = Vec::<&str>::new();
-    let mut buff = rest;
-    loop {
-        let Some(oquote) = buff.find("'") else {
-            break;
-        };
-
-        let Some(quote_begin) = buff.get(oquote+1..) else {
-            break;
-        };
-
-        let Some(equote) = quote_begin.find("'") else {
-            break;
-        };
-
-        let Some(quoted_arg) = quote_begin.get(0..equote) else {
-            break;
-        };
-
-        if !quoted_arg.is_empty() {
-            v.push(quoted_arg);
+    fn handle_squote(&mut self, ch: char, token: &mut String) {
+        match self.state {
+            0 => {
+                self.set_state(2, ch);
+            },
+            1 => {
+                self.add_token(Space, &mut "".to_string());
+                self.set_state(2, ch);
+            },
+            2 => {
+                self.set_state(0, ch);
+            },
+            3 => {
+                self.add_token(SpStr, token);
+                self.set_state(2, ch);
+            },
+            4 => {
+                self.add_token(SqStr, token);
+                self.set_state(0, ch);
+            },
+            5 => {
+                token.push(ch);
+                self.set_state(6, ch);
+            },
+            6 => {
+                token.push(ch);
+                self.set_state(6, ch);
+            }
+            _ => {
+                eprintln!("Received single-quote in unknown state: {}", self.state);
+            },
         }
 
-        let Some(remaining) = quote_begin.get(equote+1..) else {
-            break;
-        };
-        buff = remaining;
-
-        continue;
     }
 
-    v
-}
-*/
-
-fn get_args(rest: &str) -> Vec<String> {
-    let tokens = get_tokens(rest);
-    //println!("Tokens: {tokens:?}");
-    let mut v = Vec::<String>::new();
-
-    let mut arg = String::new();
-    for token in tokens {
-        match token.0 {
-            SpStr => arg.push_str(&token.1),
-            SqStr => arg.push_str(&token.1),
-            Space => {
-                if !arg.is_empty() {
-                    v.push(arg.clone());
-                    arg.clear();
-                }
+    fn handle_other(&mut self, ch: char, token: &mut String) {
+        match self.state {
+            0 => {
+                token.push(ch);
+                self.set_state(3, ch);
+            },
+            1 => {
+                self.add_token(Space, &mut "".to_string());
+                self.set_state(3, ch);
+                token.push(ch);
+            },
+            2 => {
+                token.push(ch);
+                self.set_state(4, ch);
+            },
+            3 => {
+                token.push(ch);
+                self.set_state(3, ch);
+            },
+            4 => {
+                token.push(ch);
+                self.set_state(4, ch);
+            },
+            5 => {
+                token.push(ch);
+                self.set_state(6, ch);
+            }, 
+            6 => {
+                token.push(ch);
+                self.set_state(6, ch);
+            }
+            _ => {
+                println!("Unexpected: got {ch} in {}", self.state);
             },
         }
     }
 
-    //println!("Args: {v:?}");
+    fn handle_end_of_string(&mut self, token: &mut String) {
+        match self.state {
+            0 => {},
+            1 => {},
+            2 => {},
+            3 => {
+                self.add_token(SpStr, token);
+            },
+            4 => {
+                eprintln!("Err: dropping partly single-quoted string: {}", token);
+            },
+            5 => {},
+            6 => {},
+            _ => {
+                eprintln!("Received end-of-string in unknown state: {}", self.state);
+            },
+        }
 
-    v
-
-
-      /*
-    let mut v = get_squote_args(rest);
-    if !v.is_empty() {
-        return v;
+        self.add_token(Space, &mut "".to_string());
     }
 
-    rest.split(char::is_whitespace)
-        .filter(|arg| !arg.is_empty())
-        .for_each(|arg| {
-            v.push(arg);
-        });
+    fn handle_dquote(&mut self, ch: char, token: &mut String) {
+        match self.state {
+            0 => {
+                self.set_state(5, ch);
+            },
+            1 => {
+                self.add_token(Space, &mut "".to_string());
+                self.set_state(5, ch);
+            },
+            2 => {
+                token.push(ch);
+                self.set_state(4, ch);
+            },
+            3 => {
+                self.add_token(SpStr, token);
+                self.set_state(5, ch);
+            },
+            4 => {
+                token.push(ch);
+                self.set_state(4, ch);
+            },
+            5 => {
+                self.set_state(0, ch);
+            },
+            6 => {
+                self.add_token(DqStr, token);
+                self.set_state(0, ch);
+            },
+            _ => {
+                eprintln!("Received double-quote in unknown state: {}", self.state);
+            },
+        }
 
-    v
-    */
+    }
+
+    fn process_input(&mut self, rest: &str) {
+
+        let mut token = String::with_capacity(15);
+
+        //println!("rest: {rest}");
+
+        for ch in rest.chars() {
+            match ch {
+                ' '  => self.handle_space(ch, &mut token),
+                '\'' => self.handle_squote(ch, &mut token),
+                '\"' => self.handle_dquote(ch, &mut token),
+                _ => self.handle_other(ch, &mut token),
+            }
+        }
+
+        /* On end of string */
+        self.handle_end_of_string(&mut token);
+
+        self.generate_args();
+    }
+
+    fn generate_args(&mut self) {
+        let mut arg = String::new();
+        for token in &self.tokens {
+            match token.0 {
+                SpStr => arg.push_str(&token.1),
+                SqStr => arg.push_str(&token.1),
+                DqStr => arg.push_str(&token.1),
+                Space => {
+                    if !arg.is_empty() {
+                        self.args.push(arg.clone());
+                        arg.clear();
+                    }
+                },
+            }
+        }
+
+        //println!("Args: {v:?}");
+    }
+
+    fn get_args(&self) -> &Vec<String> {
+        &self.args
+    }
 }
 
 fn process_cmdline(first: &str, rest: &str) {
     let mut cmd = Command::new(first);
 
-    let v = get_args(rest);
+    let mut sm = StateMachine::new();
+    sm.process_input(rest);
+
+    let v = sm.get_args();
     v.into_iter().for_each(|arg| {
         //println!("arg: {arg}, len: {}", arg.len());
         cmd.arg(arg);
@@ -260,7 +296,10 @@ fn process_echo(rest: &str) {
         return;
     }
 
-    let v = get_args(rest);
+    let mut sm = StateMachine::new();
+    sm.process_input(rest);
+
+    let v = sm.get_args();
     if v.is_empty() {
         return;
     }
