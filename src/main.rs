@@ -51,6 +51,12 @@ impl StateMachine {
 
     fn handle_space(&mut self, token: &mut String) {
         let ch = ' ';
+
+        if self.saw_bspace  {
+            self.handle_other(ch, token);
+            return;
+        }
+
         match self.state {
             0 => {
                 self.set_state(1, ch);
@@ -88,6 +94,11 @@ impl StateMachine {
     fn handle_squote(&mut self, token: &mut String) {
         let ch = '\'';
 
+        if self.saw_bspace  {
+            self.handle_other(ch, token);
+            return;
+        }
+
         match self.state {
             0 => {
                   self.set_state(2, ch);
@@ -121,8 +132,35 @@ impl StateMachine {
         }
     }
 
+    fn is_bspace_special(&self, ch: char) -> bool {
+
+        /* https://www.gnu.org/software/bash/manual/bash.html#Double-Quotes */
+        ch == '$' ||
+            ch == '`' ||
+            ch == '"' ||
+            ch == '\\'
+
+    }
+
+    fn handle_other_in_5_or_6(&mut self, ch: char, token: &mut String) {
+        if self.saw_bspace {
+            if self.is_bspace_special(ch) {
+                token.push(ch);
+                self.set_state(6, ch);
+            } else {
+                let ch_02 = '\\';
+                token.push(ch_02);
+                self.set_state(6, ch_02);
+                token.push(ch);
+                self.set_state(6, ch);
+            }
+        } else {
+            token.push(ch);
+            self.set_state(6, ch);
+        }
+    }
+
     fn handle_other(&mut self, ch: char, token: &mut String) {
-        self.saw_bspace_off();
         match self.state {
             0 => {
                 token.push(ch);
@@ -143,20 +181,15 @@ impl StateMachine {
             },
             4 => {
                 token.push(ch);
-                self.set_state(4, ch);
+                self.set_state(self.state, ch);
             },
-            5 => {
-                token.push(ch);
-                self.set_state(6, ch);
-            }, 
-            6 => {
-                token.push(ch);
-                self.set_state(6, ch);
-            }
+            5 => self.handle_other_in_5_or_6(ch, token), 
+            6 => self.handle_other_in_5_or_6(ch, token),
             _ => {
                 println!("Unexpected: got {ch} in {}", self.state);
             },
         }
+        self.saw_bspace_off();
     }
 
     fn handle_end_of_string(&mut self, token: &mut String) {
@@ -184,6 +217,12 @@ impl StateMachine {
 
     fn handle_dquote(&mut self, token: &mut String) {
         let ch = '"';
+
+        if self.saw_bspace  {
+            self.handle_other(ch, token);
+            return;
+        }
+
         match self.state {
             0 => {
                 self.set_state(5, ch);
@@ -222,20 +261,30 @@ impl StateMachine {
         self.saw_bspace = false;
     }
 
-    fn handle_bspace(&mut self, _token: &mut String) {
-        let ch = '\\';
-
-        self.set_state(self.state, ch);
+    fn saw_bspace_on(&mut self) {
         self.saw_bspace = true;
     }
 
-    fn is_quoted_state (&mut self) -> bool {
-        self.state == 2 ||
-            self.state == 4 ||
-            self.state == 5 ||
-            self.state == 6
+    fn handle_bspace(&mut self, token: &mut String) {
+        let ch = '\\';
+
+        match self.is_squoted_state() {
+            true => self.handle_other(ch, token),
+            false => {
+                if self.saw_bspace {
+                    self.handle_other(ch, token);
+                } else {
+                    self.set_state(self.state, ch);
+                    self.saw_bspace_on();
+                }
+            },
+        }
     }
 
+    fn is_squoted_state (&mut self) -> bool {
+        self.state == 2 ||
+            self.state == 4
+    }
 
     fn process_input(&mut self, rest: &str) {
 
@@ -244,11 +293,6 @@ impl StateMachine {
         //println!("rest: {rest}");
 
         for ch in rest.chars() {
-            if self.saw_bspace || (ch == '\\' && self.is_quoted_state()) {
-                self.handle_other(ch, &mut token);
-                continue;
-            }
-
             match ch {
                 ' '  => self.handle_space(&mut token),
                 '\'' => self.handle_squote(&mut token),
