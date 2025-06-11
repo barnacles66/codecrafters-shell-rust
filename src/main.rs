@@ -4,6 +4,7 @@ use std::process::{ExitCode, Command};
 use std::env;
 use std::fs;
 
+/*
 fn get_first_rest(buffer: &str) -> (&str, &str) {
     let pos = match buffer.trim().find(char::is_whitespace) {
         Some(p) => p,
@@ -12,6 +13,7 @@ fn get_first_rest(buffer: &str) -> (&str, &str) {
 
     buffer.split_at(pos)
 }
+*/
 
 #[derive (Debug)]
 enum TokenType {
@@ -42,6 +44,7 @@ impl StateMachine {
 
     fn set_state(&mut self, state: i32, _ch: char) {
         self.state = state;
+        //println!("{ch}: moving to {state}");
     }
 
     fn add_token(&mut self, token_type: TokenType, token: &mut String) {
@@ -304,6 +307,7 @@ impl StateMachine {
 
         /* On end of string */
         self.handle_end_of_string(&mut token);
+        //println!("tokens: {:?}", self.tokens);
 
         self.generate_args();
     }
@@ -332,14 +336,20 @@ impl StateMachine {
     }
 }
 
-fn process_cmdline(first: &str, rest: &str) {
-    let mut cmd = Command::new(first);
+fn process_cmdline(input: &str) {
 
     let mut sm = StateMachine::new();
-    sm.process_input(rest);
+    sm.process_input(input);
 
     let v = sm.get_args();
-    v.into_iter().for_each(|arg| {
+
+    let Some(first) = v.get(0) else { 
+        return; /* v is empty */
+    };
+
+    let mut cmd = Command::new(first);
+
+    v.into_iter().skip(1).for_each(|arg| {
         //println!("arg: {arg}, len: {}", arg.len());
         cmd.arg(arg);
     });
@@ -364,24 +374,18 @@ fn process_cmdline(first: &str, rest: &str) {
     }
 }
 
-fn process_exit(_rest: &str) {
+fn process_exit() {
     std::process::exit(0);
 }
 
-fn process_echo(rest: &str) {
-    if rest.is_empty() {
+fn process_echo(input: &Vec<String>) {
+    if input.len() <= 1 {
         return;
     }
 
-    let mut sm = StateMachine::new();
-    sm.process_input(rest);
-
-    let v = sm.get_args();
-    if v.is_empty() {
-        return;
-    }
-
-    v.into_iter().for_each(|arg| print!("{arg} "));
+    input.into_iter()
+        .skip(1)
+        .for_each(|arg| print!("{arg} "));
     println!();
 }
 
@@ -412,12 +416,13 @@ fn find_file(file_name: &str) -> Option<fs::DirEntry> {
     it
 }
 
-fn process_type(rest: &str) {
+fn process_type(input: &Vec<String>) {
 
-    let (first, rest) = get_first_rest(rest);
-    let (first, _rest) = (first.trim(), rest.trim());
+    let Some(first) = input.get(1) else {
+        /* No arguments were passed to type. */
+        return;
+    };
 
-    
     if first == "exit" || first == "echo" || first == "type" {
         println!("{} is a shell builtin", first);
     } else {
@@ -445,14 +450,22 @@ fn main() -> ExitCode {
             continue;
         }
 
-        let (first, rest) = get_first_rest(&input);
-        let (first, rest) = (first.trim(), rest.trim());
+        let mut sm = StateMachine::new();
+        sm.process_input(&trimmed);
+
+        let input_vec = sm.get_args();
+
+        let Some(first) = input_vec.get(0) else { 
+            /* v is empty */
+            input.clear();
+            continue;
+        };
         
-        match first {
-            "exit" => process_exit(rest),
-            "echo" => process_echo(rest),
-            "type" => process_type(rest),
-            _ => process_cmdline(first, rest),
+        match first.as_str() {
+            "exit" => process_exit(),
+            "echo" => process_echo(input_vec),
+            "type" => process_type(input_vec),
+            _ => process_cmdline(&trimmed),
         }
 
         input.clear();
