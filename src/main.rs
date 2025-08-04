@@ -3,7 +3,6 @@ use std::io::{self, Write};
 use std::process::{ExitCode, Command};
 use std::env;
 use std::fs;
-use std::fs::File;
 use std::fs::OpenOptions;
 use is_executable::is_executable;
 
@@ -353,6 +352,9 @@ fn add_args_and_redirect(cmd: &mut Command, input_vec: &Vec<String>) {
                         append = true;
                     } else if arg == "2>" {
                         state = 2;
+                    } else if arg == "2>>" {
+                        state = 2;
+                        append = true;
                     }else {
                         cmd.arg(arg); 
                     }
@@ -375,7 +377,11 @@ fn add_args_and_redirect(cmd: &mut Command, input_vec: &Vec<String>) {
                 },
                 2 => {
                     state = 0;
-                    let file = match File::create(arg) {
+                    let file = match OpenOptions::new()
+                                        .append(append)
+                                        .write(true)
+                                        .create(true)
+                                        .open(arg) {
                         Ok(f) => f,
                         Err(e) => {
                             println!("{e}");
@@ -383,6 +389,7 @@ fn add_args_and_redirect(cmd: &mut Command, input_vec: &Vec<String>) {
                         },
                     };
                     cmd.stderr(file);
+                    append = false;
                 },
                 _ => {
                     println!("Unknown state!");
