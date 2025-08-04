@@ -4,6 +4,7 @@ use std::process::{ExitCode, Command};
 use std::env;
 use std::fs;
 use std::fs::File;
+use std::fs::OpenOptions;
 use is_executable::is_executable;
 
 /*
@@ -338,23 +339,31 @@ impl StateMachine {
     }
 }
 
-fn add_args(cmd: &mut Command, input_vec: &Vec<String>) {
+fn add_args_and_redirect(cmd: &mut Command, input_vec: &Vec<String>) {
     let mut state = 0;
+    let mut append = false;
     input_vec.iter().skip(1).for_each(|arg| {
         loop {
             match state {
                 0 => {
                     if arg == ">" || arg == "1>" {
                         state = 1;
+                    } else if arg == ">>" || arg == "1>>" {
+                        state = 1;
+                        append = true;
                     } else if arg == "2>" {
                         state = 2;
-                    }  else {
+                    }else {
                         cmd.arg(arg); 
                     }
                 },
                 1 =>  {
                     state = 0;
-                    let file = match File::create(arg) {
+                    let file = match OpenOptions::new()
+                                        .append(append)
+                                        .write(true)
+                                        .create(true)
+                                        .open(arg) {
                         Ok(f) => f,
                         Err(e) => {
                             println!("{e}");
@@ -362,6 +371,7 @@ fn add_args(cmd: &mut Command, input_vec: &Vec<String>) {
                         },
                     };
                     cmd.stdout(file);
+                    append = false;
                 },
                 2 => {
                     state = 0;
@@ -398,7 +408,7 @@ fn process_cmdline(input_vec: &Vec<String>) {
 
     let mut cmd = Command::new(first);
 
-    add_args(&mut cmd, input_vec);
+    add_args_and_redirect(&mut cmd, input_vec);
 
     let mut child = match cmd.spawn() {
         Ok(ch) => ch,
