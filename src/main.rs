@@ -3,6 +3,8 @@ use std::io::{self, Write};
 use std::process::{ExitCode, Command};
 use std::env;
 use std::fs;
+use std::fs::File;
+use is_executable::is_executable;
 
 /*
 fn get_first_rest(buffer: &str) -> (&str, &str) {
@@ -336,23 +338,54 @@ impl StateMachine {
     }
 }
 
-fn process_cmdline(input: &str) {
+fn add_args(cmd: &mut Command, input_vec: &Vec<String>) {
+    let mut state = 0;
+    input_vec.iter().skip(1).for_each(|arg| {
+        loop {
+            match state {
+                0 => {
+                    if arg == ">" || arg == "1>" {
+                        state = 1;
+                    } else {
+                        cmd.arg(arg); 
+                    }
+                },
+                1 =>  {
+                    state = 0;
+                    let file = match File::create(arg) {
+                        Ok(f) => f,
+                        Err(e) => {
+                            println!("{e}");
+                            break;
+                        },
+                    };
+                    cmd.stdout(file);
+                },
+                _ => {
+                    println!("Unknown state!");
+                    state = 0;
+                }
+            }
 
-    let mut sm = StateMachine::new();
-    sm.process_input(input);
+            break;
+        }
+    });
+    if state == 1 {
+        println!("Syntax error near unexpected token 'newline'!");
+        return;
+    }
 
-    let v = sm.get_args();
+}
 
-    let Some(first) = v.get(0) else { 
+fn process_cmdline(input_vec: &Vec<String>) {
+
+    let Some(first) = input_vec.get(0) else { 
         return; /* v is empty */
     };
 
     let mut cmd = Command::new(first);
 
-    v.into_iter().skip(1).for_each(|arg| {
-        //println!("arg: {arg}, len: {}", arg.len());
-        cmd.arg(arg);
-    });
+    add_args(&mut cmd, input_vec);
 
     let mut child = match cmd.spawn() {
         Ok(ch) => ch,
@@ -398,7 +431,6 @@ fn find_file(file_name: &str) -> Option<fs::DirEntry> {
         },
     };
 
-
     let it = path_value.split(":")
         .map(fs::read_dir)
         .filter_map(|res| res.ok())
@@ -411,6 +443,7 @@ fn find_file(file_name: &str) -> Option<fs::DirEntry> {
             })
         .find(|dir_entry| {
             dir_entry.file_name().to_string_lossy() == file_name 
+            && is_executable(dir_entry.path()) 
         });
 
     it
@@ -426,6 +459,7 @@ fn process_type(input: &Vec<String>) {
     if first == "exit" || first == "echo" || first == "type" {
         println!("{} is a shell builtin", first);
     } else {
+
         match find_file(first) {
             Some(entry) => println!("{first} is {}", entry.path().to_string_lossy()),
             None => println!("{}: not found", first),
@@ -463,9 +497,9 @@ fn main() -> ExitCode {
         
         match first.as_str() {
             "exit" => process_exit(),
-            "echo" => process_echo(input_vec),
+            // "echo" => process_echo(input_vec),
             "type" => process_type(input_vec),
-            _ => process_cmdline(&trimmed),
+            _ => process_cmdline(input_vec),
         }
 
         input.clear();
