@@ -346,7 +346,9 @@ fn add_args(cmd: &mut Command, input_vec: &Vec<String>) {
                 0 => {
                     if arg == ">" || arg == "1>" {
                         state = 1;
-                    } else {
+                    } else if arg == "2>" {
+                        state = 2;
+                    }  else {
                         cmd.arg(arg); 
                     }
                 },
@@ -360,6 +362,17 @@ fn add_args(cmd: &mut Command, input_vec: &Vec<String>) {
                         },
                     };
                     cmd.stdout(file);
+                },
+                2 => {
+                    state = 0;
+                    let file = match File::create(arg) {
+                        Ok(f) => f,
+                        Err(e) => {
+                            println!("{e}");
+                            break;
+                        },
+                    };
+                    cmd.stderr(file);
                 },
                 _ => {
                     println!("Unknown state!");
