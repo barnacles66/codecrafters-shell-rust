@@ -5,6 +5,18 @@ use std::env;
 use std::fs;
 use std::fs::OpenOptions;
 use is_executable::is_executable;
+use rustyline::{DefaultEditor };
+use rustyline::error::ReadlineError;
+//use rustyline::config::{Builder, CompletionType};
+
+//use rustyline::highlight::Highlighter;
+//use rustyline::hint::HistoryHinter;
+//use rustyline::history::DefaultHistory;
+use rustyline::{
+    Cmd, ConditionalEventHandler, Event, EventContext,
+    EventHandler, KeyEvent, RepeatCount, 
+};
+
 
 /*
 fn get_first_rest(buffer: &str) -> (&str, &str) {
@@ -362,10 +374,11 @@ fn add_args_and_redirect(cmd: &mut Command, input_vec: &Vec<String>) {
                 1 =>  {
                     state = 0;
                     let file = match OpenOptions::new()
-                                        .append(append)
-                                        .write(true)
-                                        .create(true)
-                                        .open(arg) {
+                            .write(true)
+                            .create(true)
+                            .append(append)
+                            .truncate(!append)
+                            .open(arg)  {
                         Ok(f) => f,
                         Err(e) => {
                             println!("{e}");
@@ -378,10 +391,11 @@ fn add_args_and_redirect(cmd: &mut Command, input_vec: &Vec<String>) {
                 2 => {
                     state = 0;
                     let file = match OpenOptions::new()
-                                        .append(append)
-                                        .write(true)
-                                        .create(true)
-                                        .open(arg) {
+                            .write(true)
+                            .create(true)
+                            .append(append)
+                            .truncate(!append)
+                            .open(arg)  {
                         Ok(f) => f,
                         Err(e) => {
                             println!("{e}");
@@ -498,16 +512,68 @@ fn process_type(input: &Vec<String>) {
 
 }
 
+struct TabEventHandler;
+impl ConditionalEventHandler for TabEventHandler {
+    fn handle(
+            &self,
+            _evt: &Event,
+            _n: RepeatCount,
+            _positive: bool,
+            ctx: &EventContext,
+        ) -> Option<Cmd> {
+       
+        if ctx.line() == "ech" {
+            Some(Cmd::Insert(1, "o ".to_string()))
+        } else if ctx.line() == "exi" {
+            Some(Cmd::Insert(1, "t ".to_string()))
+        } else {
+            None
+        }
+    }
+}
 fn main() -> ExitCode {
 
     // Wait for user input
 
-    let mut input = String::new();
+
+    let Ok(mut editor) = DefaultEditor::new() else {
+        println!("Failed to create a rustyline editor.");
+        return ExitCode::from(1);
+    };
+    editor.bind_sequence(KeyEvent::from('\t'), 
+        EventHandler::Conditional(Box::new(TabEventHandler)));
+
+
+    let prompt = "$ ";
+
+    //let mut input = String::new();
     loop {
+
+
+        /*
         print!("$ ");
         io::stdout().flush().unwrap();
 
         io::stdin().read_line(&mut input).unwrap();
+        */
+
+        let mut input = match editor.readline(prompt) {
+            Ok(input) => input,
+            Err(ReadlineError::Eof) =>{
+                println!("Ctrl-D");
+                break;
+            },
+            Err(ReadlineError::Interrupted) =>  {
+                println!("Ctrl-C");
+                break;
+            },
+            Err(err) => {
+                println!("Error reading from stdin: {err}");
+                break;
+            }
+        };
+
+
         let trimmed = input.trim();
         if trimmed.is_empty() {
             input.clear();
@@ -534,4 +600,6 @@ fn main() -> ExitCode {
 
         input.clear();
     }
+
+    return ExitCode::from(1);
 }
