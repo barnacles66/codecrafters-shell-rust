@@ -533,7 +533,7 @@ impl ConditionalEventHandler for TabEventHandler {
         } else if last_word == "exi" {
             Some(Cmd::Insert(1, "t ".to_string()))
         } else {
-            None
+            Some(Cmd::Insert(0, "\x07".to_string()))
         }
     }
 }
