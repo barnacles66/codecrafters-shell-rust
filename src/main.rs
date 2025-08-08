@@ -521,10 +521,16 @@ impl ConditionalEventHandler for TabEventHandler {
             _positive: bool,
             ctx: &EventContext,
         ) -> Option<Cmd> {
+
+        let line = ctx.line();
+        let mut iter = line.split_whitespace();
+        let Some(last_word) = iter.last() else {
+            return None;
+        };
        
-        if ctx.line() == "ech" {
+        if last_word == "ech" {
             Some(Cmd::Insert(1, "o ".to_string()))
-        } else if ctx.line() == "exi" {
+        } else if last_word == "exi" {
             Some(Cmd::Insert(1, "t ".to_string()))
         } else {
             None
