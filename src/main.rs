@@ -493,6 +493,33 @@ fn find_file(file_name: &str) -> Option<fs::DirEntry> {
     it
 }
 
+fn find_file_starts_with(file_name: &str) -> Option<fs::DirEntry> {
+    let path_value = match env::var("PATH") {
+        Ok(value) => value,
+        Err(e) => {
+            println!("Failed to get $PATH: {e}");
+            "".to_string()
+        },
+    };
+
+    let it = path_value.split(":")
+        .map(fs::read_dir)
+        .filter_map(|res| res.ok())
+        .flatten()
+        .filter_map(|res| res.ok())
+        .filter(|dir_entry| 
+            match dir_entry.metadata() {
+                Ok(m) => !m.is_dir(),
+                Err(_) => false,
+            })
+        .find(|dir_entry| {
+            dir_entry.file_name().to_string_lossy().starts_with(file_name)
+            && is_executable(dir_entry.path()) 
+        });
+
+    it
+}
+
 fn process_type(input: &Vec<String>) {
 
     let Some(first) = input.get(1) else {
@@ -533,7 +560,22 @@ impl ConditionalEventHandler for TabEventHandler {
         } else if last_word == "exi" {
             Some(Cmd::Insert(1, "t ".to_string()))
         } else {
-            Some(Cmd::Insert(0, "\x07".to_string()))
+
+            match find_file_starts_with(last_word) {
+                Some(entry) => {
+                    let mut full_file_name = entry
+                        .file_name()
+                        .to_string_lossy()
+                        .into_owned();
+                    full_file_name.push(' ');
+                    let to_insert = full_file_name
+                                        .strip_prefix(last_word)
+                                        .unwrap(); 
+                    Some(Cmd::Insert(0, to_insert.to_string()))
+                },
+                None => Some(Cmd::Insert(0, "\x07".to_string()))
+            }
+
         }
     }
 }
