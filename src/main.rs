@@ -7,12 +7,6 @@ use std::fs::OpenOptions;
 use is_executable::is_executable;
 use rustyline::{DefaultEditor, Editor, KeyCode, ExternalPrinter};
 use rustyline::error::ReadlineError;
-use lazy_static;
-//use rustyline::config::{Builder, CompletionType};
-
-//use rustyline::highlight::Highlighter;
-//use rustyline::hint::HistoryHinter;
-//use rustyline::history::DefaultHistory;
 use rustyline::{
     Cmd, ConditionalEventHandler, Event, EventContext,
     EventHandler, RepeatCount, 
@@ -658,24 +652,6 @@ impl ConditionalEventHandler for TabEventHandler {
                 _ => {
                     if not_first_tab {
 
-    let path_value = match env::var("PATH") {
-        Ok(value) => value,
-        Err(e) => {
-            println!("Failed to get $PATH: {e}");
-            "".to_string()
-        },
-    };
-    /*
-    let mut debug_cmd = Vec::<String>::new();
-    debug_cmd.push("ls".to_string());
-    debug_cmd.push("-U".to_string());
-    path_value.split(":")
-        .take(3)
-        .for_each(|path_dir| debug_cmd.push(path_dir.to_string()));
-    //println!("debug-cmd: {debug_cmd:?}");
-    //process_cmdline(&debug_cmd);
-    */
-
                         let all_matches = matches.iter()
                                 .fold("".to_string(), |acc, x|  acc + "  " + x);
                         println!("");
@@ -690,50 +666,24 @@ impl ConditionalEventHandler for TabEventHandler {
         }
     }
 }
+
 fn main() -> ExitCode {
-
-    // Wait for user input
-
-//    println!("{}", '\x07');
 
     let Ok(mut editor) = DefaultEditor::new() else {
         println!("Failed to create a rustyline editor.");
         return ExitCode::from(1);
     };
 
-    /*
-    let mut ext_printer = match editor.create_external_printer() {
-        Ok(printer) => printer,
-        Err(e) => {
-            println!("Error creating printer: {e}");
-            return ExitCode::from(1);
-        }
-    };
-    ext_printer.print("Hello there!".to_string());
-    */
 
     //Event
     editor.bind_sequence(Event::Any, 
         EventHandler::Conditional(Box::new(TabEventHandler::new())));
-    /*
-    editor.bind_sequence(KeyEvent::from('\t'), 
-        EventHandler::Conditional(Box::new(TabEventHandler::new())));
-    */
-    /*
-    editor.bind_sequence(
-        Event::KeySeq(vec![KeyEvent::from('x'), KeyEvent::from('t')]), 
-        EventHandler::Simple(Cmd::Suspend));
-    */
-    //bind a sequence of 2 tabs. see custom bindings example for how to do that.
 
-    //println!("Editor: {editor:?}");
 
     let prompt = "$ ";
 
-    //let mut input = String::new();
     loop {
 
-        //println!("Entering readline");
         let mut input = match editor.readline(prompt) {
             Ok(input) => input,
             Err(ReadlineError::Eof) =>{
