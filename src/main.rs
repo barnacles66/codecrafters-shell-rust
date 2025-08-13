@@ -5,8 +5,9 @@ use std::env;
 use std::fs;
 use std::fs::OpenOptions;
 use is_executable::is_executable;
-use rustyline::{DefaultEditor };
+use rustyline::{DefaultEditor, Editor, KeyCode, ExternalPrinter};
 use rustyline::error::ReadlineError;
+use lazy_static;
 //use rustyline::config::{Builder, CompletionType};
 
 //use rustyline::highlight::Highlighter;
@@ -14,7 +15,7 @@ use rustyline::error::ReadlineError;
 //use rustyline::history::DefaultHistory;
 use rustyline::{
     Cmd, ConditionalEventHandler, Event, EventContext,
-    EventHandler, KeyEvent, RepeatCount, 
+    EventHandler, RepeatCount, 
 };
 
 
@@ -493,7 +494,7 @@ fn find_file(file_name: &str) -> Option<fs::DirEntry> {
     it
 }
 
-fn find_file_starts_with(file_name: &str) -> Option<fs::DirEntry> {
+fn build_path_db() -> Vec<String> {
     let path_value = match env::var("PATH") {
         Ok(value) => value,
         Err(e) => {
@@ -502,7 +503,14 @@ fn find_file_starts_with(file_name: &str) -> Option<fs::DirEntry> {
         },
     };
 
-    let it = path_value.split(":")
+    // let path_string = path_value .split(":") .take(3) .fold(String::new(), |acc, x| acc + " " + x);
+    // println!("Path-string: {path_string}");
+
+    //let path_vec = path_value.split(":").take(3).map(|x| x.to_string()).collect::<Vec<String>>();
+
+    //println!("{path_vec:?}");
+
+    let db = path_value.split(":")
         .map(fs::read_dir)
         .filter_map(|res| res.ok())
         .flatten()
@@ -512,12 +520,45 @@ fn find_file_starts_with(file_name: &str) -> Option<fs::DirEntry> {
                 Ok(m) => !m.is_dir(),
                 Err(_) => false,
             })
+        .filter(|dir_entry| is_executable(dir_entry.path()))
+        .map(|dir_entry| dir_entry
+            .file_name()
+            .to_string_lossy()
+            .into_owned())
+        .collect::<Vec<String>>();
+
+    //println!("{db:?}");
+
+    /*
+    db.sort();
+    db.dedup();
+    */
+
+    db
+    /*
         .find(|dir_entry| {
             dir_entry.file_name().to_string_lossy().starts_with(file_name)
             && is_executable(dir_entry.path()) 
         });
+    */
 
-    it
+
+}
+
+fn find_all_files_with_prefix<'a> (db: &'a Vec<String>, prefix: &str) -> Vec<&'a String> {
+    //println!("");
+    let mut matches = db.iter()
+        .filter(|file_name| file_name.starts_with(prefix) )
+        .collect::<Vec<&String>>();
+
+    matches.sort();
+
+    matches
+}
+
+fn find_file_starts_with<'a> (db: &'a Vec<String>, prefix: &str) -> Option<&'a String> {
+    db.iter()
+        .find(|file_name| file_name.starts_with(prefix))
 }
 
 fn process_type(input: &Vec<String>) {
@@ -539,21 +580,58 @@ fn process_type(input: &Vec<String>) {
 
 }
 
-struct TabEventHandler;
+struct TabEventHandler {
+    exe_db: Vec<String>,
+}
+
+impl TabEventHandler {
+    fn new() -> Self {
+        Self {
+            exe_db: build_path_db(),
+        }
+    }
+}
+
 impl ConditionalEventHandler for TabEventHandler {
     fn handle(
             &self,
-            _evt: &Event,
+            evt: &Event,
             _n: RepeatCount,
             _positive: bool,
             ctx: &EventContext,
         ) -> Option<Cmd> {
 
+
+        let Event::KeySeq(kseq) = evt else {
+            return None;
+        };
+
+        let Some(key_event) = kseq.get(0) else {
+            return None;
+        };
+
+        let key_code = key_event.0;
+        if key_code != KeyCode::Tab {
+            // println!("Key-code: {key_code:?}");
+            return None;
+        } 
+
+
         let line = ctx.line();
-        let mut iter = line.split_whitespace();
+        let iter = line.split_whitespace();
         let Some(last_word) = iter.last() else {
             return None;
         };
+
+        let mut last_word = last_word.to_string();
+
+        let not_first_tab = last_word.ends_with("\x07");
+
+        //Remove all BELL characters that we have inserted!
+        last_word.retain(|c| c != '\x07'); 
+
+        let last_word = last_word.trim_end_matches("\x07");
+        //println!("last_word: {:?}", last_word);
        
         if last_word == "ech" {
             Some(Cmd::Insert(1, "o ".to_string()))
@@ -561,19 +639,52 @@ impl ConditionalEventHandler for TabEventHandler {
             Some(Cmd::Insert(1, "t ".to_string()))
         } else {
 
-            match find_file_starts_with(last_word) {
-                Some(entry) => {
-                    let mut full_file_name = entry
-                        .file_name()
-                        .to_string_lossy()
-                        .into_owned();
-                    full_file_name.push(' ');
-                    let to_insert = full_file_name
-                                        .strip_prefix(last_word)
-                                        .unwrap(); 
-                    Some(Cmd::Insert(0, to_insert.to_string()))
+            let matches = find_all_files_with_prefix(&self.exe_db, last_word);
+            match matches.len() {
+                0 => {
+                    Some(Cmd::Insert(0, "\x07".to_string()))
                 },
-                None => Some(Cmd::Insert(0, "\x07".to_string()))
+                1 => {
+                    let mut to_insert = matches
+                        .get(0)
+                        .unwrap()
+                        .strip_prefix(last_word)
+                        .unwrap()
+                        .to_string();
+                    to_insert.push(' ');
+
+                    Some(Cmd::Insert(0, to_insert))
+                },
+                _ => {
+                    if not_first_tab {
+
+    let path_value = match env::var("PATH") {
+        Ok(value) => value,
+        Err(e) => {
+            println!("Failed to get $PATH: {e}");
+            "".to_string()
+        },
+    };
+    /*
+    let mut debug_cmd = Vec::<String>::new();
+    debug_cmd.push("ls".to_string());
+    debug_cmd.push("-U".to_string());
+    path_value.split(":")
+        .take(3)
+        .for_each(|path_dir| debug_cmd.push(path_dir.to_string()));
+    //println!("debug-cmd: {debug_cmd:?}");
+    //process_cmdline(&debug_cmd);
+    */
+
+                        let all_matches = matches.iter()
+                                .fold("".to_string(), |acc, x|  acc + "  " + x);
+                        println!("");
+                        println!("{}", all_matches.trim_start());
+                        Some(Cmd::Repaint)
+                    } else {
+                        Some(Cmd::Insert(0, '\x07'.to_string()))
+                    }
+                }
             }
 
         }
@@ -583,28 +694,46 @@ fn main() -> ExitCode {
 
     // Wait for user input
 
+//    println!("{}", '\x07');
 
     let Ok(mut editor) = DefaultEditor::new() else {
         println!("Failed to create a rustyline editor.");
         return ExitCode::from(1);
     };
-    editor.bind_sequence(KeyEvent::from('\t'), 
-        EventHandler::Conditional(Box::new(TabEventHandler)));
 
+    /*
+    let mut ext_printer = match editor.create_external_printer() {
+        Ok(printer) => printer,
+        Err(e) => {
+            println!("Error creating printer: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    ext_printer.print("Hello there!".to_string());
+    */
+
+    //Event
+    editor.bind_sequence(Event::Any, 
+        EventHandler::Conditional(Box::new(TabEventHandler::new())));
+    /*
+    editor.bind_sequence(KeyEvent::from('\t'), 
+        EventHandler::Conditional(Box::new(TabEventHandler::new())));
+    */
+    /*
+    editor.bind_sequence(
+        Event::KeySeq(vec![KeyEvent::from('x'), KeyEvent::from('t')]), 
+        EventHandler::Simple(Cmd::Suspend));
+    */
+    //bind a sequence of 2 tabs. see custom bindings example for how to do that.
+
+    //println!("Editor: {editor:?}");
 
     let prompt = "$ ";
 
     //let mut input = String::new();
     loop {
 
-
-        /*
-        print!("$ ");
-        io::stdout().flush().unwrap();
-
-        io::stdin().read_line(&mut input).unwrap();
-        */
-
+        //println!("Entering readline");
         let mut input = match editor.readline(prompt) {
             Ok(input) => input,
             Err(ReadlineError::Eof) =>{
@@ -621,8 +750,9 @@ fn main() -> ExitCode {
             }
         };
 
-
+        input.retain(|c| c != '\x07');
         let trimmed = input.trim();
+
         if trimmed.is_empty() {
             input.clear();
             continue;
