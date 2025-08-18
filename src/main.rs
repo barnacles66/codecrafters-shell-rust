@@ -5,7 +5,7 @@ use std::env;
 use std::fs;
 use std::fs::OpenOptions;
 use is_executable::is_executable;
-use rustyline::{DefaultEditor, Editor, KeyCode, ExternalPrinter};
+use rustyline::{DefaultEditor, Editor, KeyCode, KeyEvent, ExternalPrinter};
 use rustyline::error::ReadlineError;
 use rustyline::{
     Cmd, ConditionalEventHandler, Event, EventContext,
@@ -488,72 +488,6 @@ fn find_file(file_name: &str) -> Option<fs::DirEntry> {
     it
 }
 
-fn build_path_db() -> Vec<String> {
-    let path_value = match env::var("PATH") {
-        Ok(value) => value,
-        Err(e) => {
-            println!("Failed to get $PATH: {e}");
-            "".to_string()
-        },
-    };
-
-    // let path_string = path_value .split(":") .take(3) .fold(String::new(), |acc, x| acc + " " + x);
-    // println!("Path-string: {path_string}");
-
-    //let path_vec = path_value.split(":").take(3).map(|x| x.to_string()).collect::<Vec<String>>();
-
-    //println!("{path_vec:?}");
-
-    let db = path_value.split(":")
-        .map(fs::read_dir)
-        .filter_map(|res| res.ok())
-        .flatten()
-        .filter_map(|res| res.ok())
-        .filter(|dir_entry| 
-            match dir_entry.metadata() {
-                Ok(m) => !m.is_dir(),
-                Err(_) => false,
-            })
-        .filter(|dir_entry| is_executable(dir_entry.path()))
-        .map(|dir_entry| dir_entry
-            .file_name()
-            .to_string_lossy()
-            .into_owned())
-        .collect::<Vec<String>>();
-
-    //println!("{db:?}");
-
-    /*
-    db.sort();
-    db.dedup();
-    */
-
-    db
-    /*
-        .find(|dir_entry| {
-            dir_entry.file_name().to_string_lossy().starts_with(file_name)
-            && is_executable(dir_entry.path()) 
-        });
-    */
-
-
-}
-
-fn find_all_files_with_prefix<'a> (db: &'a Vec<String>, prefix: &str) -> Vec<&'a String> {
-    //println!("");
-    let mut matches = db.iter()
-        .filter(|file_name| file_name.starts_with(prefix) )
-        .collect::<Vec<&String>>();
-
-    matches.sort();
-
-    matches
-}
-
-fn find_file_starts_with<'a> (db: &'a Vec<String>, prefix: &str) -> Option<&'a String> {
-    db.iter()
-        .find(|file_name| file_name.starts_with(prefix))
-}
 
 fn process_type(input: &Vec<String>) {
 
@@ -581,8 +515,141 @@ struct TabEventHandler {
 impl TabEventHandler {
     fn new() -> Self {
         Self {
-            exe_db: build_path_db(),
+            exe_db: TabEventHandler::build_path_db(),
         }
+    }
+
+    fn build_path_db() -> Vec<String> {
+        let path_value = match env::var("PATH") {
+            Ok(value) => value,
+            Err(e) => {
+                println!("Failed to get $PATH: {e}");
+                "".to_string()
+            },
+        };
+
+        let db = path_value.split(":")
+            .map(fs::read_dir)
+            .filter_map(|res| res.ok())
+            .flatten()
+            .filter_map(|res| res.ok())
+            .filter(|dir_entry| 
+                match dir_entry.metadata() {
+                    Ok(m) => !m.is_dir(),
+                    Err(_) => false,
+                })
+            .filter(|dir_entry| is_executable(dir_entry.path()))
+            .map(|dir_entry| dir_entry
+                .file_name()
+                .to_string_lossy()
+                .into_owned())
+            .collect::<Vec<String>>();
+
+         db
+    }
+
+    fn find_all_files_with_prefix (&self, prefix: &str) -> Vec<&String> {
+        //println!("");
+        let mut matches = self.exe_db.iter()
+            .filter(|file_name| file_name.starts_with(prefix) )
+            .collect::<Vec<&String>>();
+
+        matches.sort();
+        matches.dedup();
+
+        matches
+    }
+
+    fn common_prefix(matches: &Vec<&String>) -> String {
+        let Some(prefix) = matches.get(0) else {
+            return String::new();
+        };
+        //println!("prefix: {}", prefix);
+
+        for i in (0..=prefix.len()).rev() {
+            let common = prefix.get(0..i).unwrap();
+            //println!("i: {i}, common: {common}");
+            let found = matches.iter()
+                            .all(|s| s.starts_with(common));
+            if found {
+                return common.to_string();
+            }
+        }
+
+        String::new()
+    }
+
+    fn get_key_code(evt: &Event) -> Option<KeyCode> {
+
+        let Event::KeySeq(kseq) = evt else {
+            return None;
+        };
+
+        let Some(key_event) = kseq.get(0) else {
+            return None;
+        };
+
+        let key_code = key_event.0;
+
+        Some(key_code)
+    }
+
+    fn get_last_word(ctx: &EventContext) -> Option<String> {
+        let line = ctx.line();
+        let iter = line.split_whitespace();
+        let Some(last_word) = iter.last() else {
+            return None;
+        };
+
+        let last_word = last_word.to_string();
+
+        Some(last_word)
+    }
+
+    fn handle_cmd_completion(&self, last_word: &str, 
+        not_first_tab: bool) -> Option<Cmd> {
+
+        let matches = self.find_all_files_with_prefix(last_word);
+
+        match matches.len() {
+            0 => {
+                Some(Cmd::Insert(0, "\x07".to_string()))
+            },
+            1 => {
+                let mut to_insert = matches
+                    .get(0)
+                    .unwrap()
+                    .strip_prefix(last_word)
+                    .unwrap()
+                    .to_string();
+                to_insert.push(' ');
+
+                Some(Cmd::Insert(0, to_insert))
+            },
+            _ => {
+                let common = TabEventHandler::common_prefix(&matches);
+
+                let to_insert = common.strip_prefix(last_word)
+                                        .unwrap()
+                                        .to_string();
+
+                if to_insert.is_empty() {
+                    if not_first_tab {
+
+                        let all_matches = matches.iter()
+                                .fold("".to_string(), |acc, x|  acc + "  " + x);
+                        println!("");
+                        println!("{}", all_matches.trim_start());
+                        return Some(Cmd::Repaint);
+                    } else { 
+                        return Some(Cmd::Insert(0, '\x07'.to_string()))
+                    }
+                }
+
+                Some(Cmd::Insert(0, to_insert))
+            }
+        }
+
     }
 }
 
@@ -595,74 +662,32 @@ impl ConditionalEventHandler for TabEventHandler {
             ctx: &EventContext,
         ) -> Option<Cmd> {
 
-
-        let Event::KeySeq(kseq) = evt else {
+        let Some(key_code) = TabEventHandler::get_key_code(evt) else {
             return None;
         };
 
-        let Some(key_event) = kseq.get(0) else {
-            return None;
-        };
-
-        let key_code = key_event.0;
         if key_code != KeyCode::Tab {
-            // println!("Key-code: {key_code:?}");
             return None;
         } 
 
-
-        let line = ctx.line();
-        let iter = line.split_whitespace();
-        let Some(last_word) = iter.last() else {
+        let Some(mut last_word) = TabEventHandler::get_last_word(ctx) else {
             return None;
         };
 
-        let mut last_word = last_word.to_string();
-
         let not_first_tab = last_word.ends_with("\x07");
 
-        //Remove all BELL characters that we have inserted!
+        //Remove all BELL characters that we have 
+        //inserted using Cmd::Insert() previously!
         last_word.retain(|c| c != '\x07'); 
 
         let last_word = last_word.trim_end_matches("\x07");
-        //println!("last_word: {:?}", last_word);
        
         if last_word == "ech" {
             Some(Cmd::Insert(1, "o ".to_string()))
         } else if last_word == "exi" {
             Some(Cmd::Insert(1, "t ".to_string()))
         } else {
-
-            let matches = find_all_files_with_prefix(&self.exe_db, last_word);
-            match matches.len() {
-                0 => {
-                    Some(Cmd::Insert(0, "\x07".to_string()))
-                },
-                1 => {
-                    let mut to_insert = matches
-                        .get(0)
-                        .unwrap()
-                        .strip_prefix(last_word)
-                        .unwrap()
-                        .to_string();
-                    to_insert.push(' ');
-
-                    Some(Cmd::Insert(0, to_insert))
-                },
-                _ => {
-                    if not_first_tab {
-
-                        let all_matches = matches.iter()
-                                .fold("".to_string(), |acc, x|  acc + "  " + x);
-                        println!("");
-                        println!("{}", all_matches.trim_start());
-                        Some(Cmd::Repaint)
-                    } else {
-                        Some(Cmd::Insert(0, '\x07'.to_string()))
-                    }
-                }
-            }
-
+            self.handle_cmd_completion(last_word, not_first_tab)
         }
     }
 }
@@ -675,8 +700,7 @@ fn main() -> ExitCode {
     };
 
 
-    //Event
-    editor.bind_sequence(Event::Any, 
+    editor.bind_sequence(KeyEvent::from('\t'), 
         EventHandler::Conditional(Box::new(TabEventHandler::new())));
 
 
