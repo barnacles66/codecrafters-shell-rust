@@ -1,16 +1,23 @@
-#[allow(unused_imports)]
-use std::io::{self, Write};
-use std::process::{ExitCode, Command};
+#![allow(unused_imports)]
+#![allow(clippy::never_loop)]
+
+//use std::io::{self, Write};
+use std::option::Option;
+use std::process::{ExitCode, Command, Child};
 use std::env;
 use std::fs;
 use std::fs::OpenOptions;
 use is_executable::is_executable;
-use rustyline::{DefaultEditor, Editor, KeyCode, KeyEvent, ExternalPrinter};
+use rustyline::{DefaultEditor, KeyCode, KeyEvent};
 use rustyline::error::ReadlineError;
 use rustyline::{
     Cmd, ConditionalEventHandler, Event, EventContext,
     EventHandler, RepeatCount, 
 };
+
+use std::io::{Read, Write, pipe, PipeReader, PipeWriter};
+
+//use std::time::Instant;
 
 
 /*
@@ -30,28 +37,58 @@ enum TokenType {
     SqStr, /* single-quoted string */
     DqStr, /* double-quoted string */
     Space,
+    Pipe,
 }
 use TokenType::*;
 
+#[derive(Debug, PartialEq, Copy, Clone)]
+enum TokenizingState {
+    Start,          /* 0, Haven't seen anything yet. */
+    SawSpace,       /* 1, Saw one or more spaces */
+    SingleQuoted,   /* 2, Saw a single quote */
+    NotQuoted,      /* 3, Inside an unquoted string */
+    SingleQuoted2,  /* 4, Inside a single-quoted string */
+    DoubleQuoted,   /* 5, Saw a double quote */
+    DoubleQuoted2   /* 6, Inside a double-quoted string */
+}
+use TokenizingState::*;
+
+#[derive(Debug)]
+struct ShellCommand {
+    args: Vec<String>,
+}
+
+impl ShellCommand {
+    fn new() -> Self {
+        Self {
+            args: Vec::<String>::new(),
+        }
+    }
+
+    fn get_args(&self) -> &Vec<String> {
+        &self.args
+    }
+}
+
 #[derive(Debug)]
 struct StateMachine {
-    state: i32,
+    state: TokenizingState,
     tokens: Vec<(TokenType, String)>,
-    args: Vec<String>,
-    saw_bspace: bool, /* backspace */
+    shell_cmds: Vec<ShellCommand>,
+    saw_bslash: bool, /* backslash */
 }
 
 impl StateMachine {
     fn new() -> Self {
         Self {
-            state: 0,
+            state: Start,
             tokens: Vec::<(TokenType, String)>::new(),
-            args: Vec::<String>::new(),
-            saw_bspace: false,
+            shell_cmds: Vec::<ShellCommand>::new(),
+            saw_bslash: false,
         }
     }
 
-    fn set_state(&mut self, state: i32, _ch: char) {
+    fn set_state(&mut self, state: TokenizingState, _ch: char) {
         self.state = state;
         //println!("{ch}: moving to {state}");
     }
@@ -61,90 +98,119 @@ impl StateMachine {
         token.clear();
     }
 
+    fn handle_pipe(&mut self, token: &mut String) {
+        let ch = '|';
+        match self.state {
+            Start => {
+                self.add_token(Pipe, token);
+                self.set_state(SawSpace, ch);
+            },
+            SawSpace => {
+                self.add_token(Space, &mut "".to_string());
+                self.add_token(Pipe, &mut "|".to_string());
+                self.set_state(SawSpace, ch);
+            },
+            SingleQuoted => {
+                token.push(ch);
+                self.set_state(SingleQuoted2, ch);
+            },
+            SingleQuoted2 => {
+                token.push(ch);
+                self.set_state(SingleQuoted2, ch);
+            },
+            NotQuoted => {
+                self.add_token(SpStr, token);
+                self.set_state(SawSpace, ch);
+            },
+            DoubleQuoted => {
+                token.push(ch);
+                self.set_state(DoubleQuoted2, ch);
+            },
+            DoubleQuoted2 => {
+                token.push(ch);
+                self.set_state(DoubleQuoted2, ch);
+            },
+        }
+    }
+
     fn handle_space(&mut self, token: &mut String) {
         let ch = ' ';
 
-        if self.saw_bspace  {
+        if self.saw_bslash  {
             self.handle_other(ch, token);
             return;
         }
 
         match self.state {
-            0 => {
-                self.set_state(1, ch);
+            Start => {
+                self.set_state(SawSpace, ch);
             },
-            1 => {
-                self.set_state(1, ch);
+            SawSpace => {
+                self.set_state(SawSpace, ch);
             },
-            2 => {
+            SingleQuoted => {
                 token.push(ch);
-                self.set_state(4, ch);
+                self.set_state(SingleQuoted2, ch);
             },
-            3 => {
+            NotQuoted => {
                 self.add_token(SpStr, token);
-                self.set_state(1, ch);
+                self.set_state(SawSpace, ch);
                 //println!("Added SpStr");
             },
-            4 => {
+            SingleQuoted2 => {
                 token.push(ch);
-                self.set_state(4, ch);
+                self.set_state(SingleQuoted2, ch);
             },
-            5 => {
+            DoubleQuoted => {
                 token.push(ch);
-                self.set_state(6, ch);
+                self.set_state(DoubleQuoted2, ch);
             },
-            6 => {
+            DoubleQuoted2 => {
                 token.push(ch);
-                self.set_state(6, ch);
-            },
-            _ => {
-                eprintln!("Received space in unknown state: {}", self.state);
-            },
+                self.set_state(DoubleQuoted2, ch);
+            }
         }
     }
 
     fn handle_squote(&mut self, token: &mut String) {
         let ch = '\'';
 
-        if self.saw_bspace  {
+        if self.saw_bslash  {
             self.handle_other(ch, token);
             return;
         }
 
         match self.state {
-            0 => {
-                  self.set_state(2, ch);
+            Start => {
+                  self.set_state(SingleQuoted, ch);
             },
-            1 => {
+            SawSpace => {
                 self.add_token(Space, &mut "".to_string());
-                self.set_state(2, ch);
+                self.set_state(SingleQuoted, ch);
             },
-            2 => {
-                self.set_state(0, ch);
+            SingleQuoted => {
+                self.set_state(Start, ch);
             },
-            3 => {
+            NotQuoted => {
                 self.add_token(SpStr, token);
-                self.set_state(2, ch);
+                self.set_state(SingleQuoted, ch);
             },
-            4 => {
+            SingleQuoted2 => {
                 self.add_token(SqStr, token);
-                self.set_state(0, ch);
+                self.set_state(Start, ch);
             },
-            5 => {
+            DoubleQuoted => {
                 token.push(ch);
-                self.set_state(6, ch);
+                self.set_state(DoubleQuoted2, ch);
             },
-            6 => {
+            DoubleQuoted2 => {
                 token.push(ch);
-                self.set_state(6, ch);
+                self.set_state(DoubleQuoted2, ch);
             }
-            _ => {
-                eprintln!("Received single-quote in unknown state: {}", self.state);
-            },
         }
     }
 
-    fn is_bspace_special(&self, ch: char) -> bool {
+    fn is_bslash_special(&self, ch: char) -> bool {
 
         /* https://www.gnu.org/software/bash/manual/bash.html#Double-Quotes */
         ch == '$' ||
@@ -155,72 +221,66 @@ impl StateMachine {
     }
 
     fn handle_other_in_5_or_6(&mut self, ch: char, token: &mut String) {
-        if self.saw_bspace {
-            if self.is_bspace_special(ch) {
+        if self.saw_bslash {
+            if self.is_bslash_special(ch) {
                 token.push(ch);
-                self.set_state(6, ch);
+                self.set_state(DoubleQuoted2, ch);
             } else {
                 let ch_02 = '\\';
                 token.push(ch_02);
-                self.set_state(6, ch_02);
+                self.set_state(DoubleQuoted2, ch_02);
                 token.push(ch);
-                self.set_state(6, ch);
+                self.set_state(DoubleQuoted2, ch);
             }
         } else {
             token.push(ch);
-            self.set_state(6, ch);
+            self.set_state(DoubleQuoted2, ch);
         }
     }
 
     fn handle_other(&mut self, ch: char, token: &mut String) {
         match self.state {
-            0 => {
+            Start => {
                 token.push(ch);
-                self.set_state(3, ch);
+                self.set_state(NotQuoted, ch);
             },
-            1 => {
+            SawSpace => {
                 self.add_token(Space, &mut "".to_string());
-                self.set_state(3, ch);
+                self.set_state(NotQuoted, ch);
                 token.push(ch);
             },
-            2 => {
+            SingleQuoted => {
                 token.push(ch);
-                self.set_state(4, ch);
+                self.set_state(SingleQuoted2, ch);
             },
-            3 => {
+            NotQuoted => {
                 token.push(ch);
-                self.set_state(3, ch);
+                self.set_state(NotQuoted, ch);
             },
-            4 => {
+            SingleQuoted2 => {
                 token.push(ch);
                 self.set_state(self.state, ch);
             },
-            5 => self.handle_other_in_5_or_6(ch, token), 
-            6 => self.handle_other_in_5_or_6(ch, token),
-            _ => {
-                println!("Unexpected: got {ch} in {}", self.state);
-            },
+            DoubleQuoted => self.handle_other_in_5_or_6(ch, token), 
+            DoubleQuoted2 => self.handle_other_in_5_or_6(ch, token),
         }
-        self.saw_bspace_off();
+        self.saw_bslash_off();
     }
 
     fn handle_end_of_string(&mut self, token: &mut String) {
         match self.state {
-            0 => {},
-            1 => {},
-            2 => {},
-            3 => {
+            Start => {},
+            SawSpace => {},
+            SingleQuoted => {},
+            NotQuoted => {
                 self.add_token(SpStr, token);
             },
-            4 => {
+            SingleQuoted2 => {
                 eprintln!("Err: dropping partly single-quoted string: {}", token);
             },
-            5 => {},
-            6 => {
+            DoubleQuoted => {},
+            DoubleQuoted2 => {
                 eprintln!("Err: dropping partly double-quoted string: {}", token);
-            },
-            _ => {
-                eprintln!("Received end-of-string in unknown state: {}", self.state);
             },
         }
 
@@ -230,86 +290,85 @@ impl StateMachine {
     fn handle_dquote(&mut self, token: &mut String) {
         let ch = '"';
 
-        if self.saw_bspace  {
+        if self.saw_bslash  {
             self.handle_other(ch, token);
             return;
         }
 
         match self.state {
-            0 => {
-                self.set_state(5, ch);
+            Start => {
+                self.set_state(DoubleQuoted, ch);
             },
-            1 => {
+            SawSpace => {
                 self.add_token(Space, &mut "".to_string());
-                self.set_state(5, ch);
+                self.set_state(DoubleQuoted, ch);
             },
-            2 => {
+            SingleQuoted => {
                 token.push(ch);
-                self.set_state(4, ch);
+                self.set_state(SingleQuoted2, ch);
             },
-            3 => {
+            NotQuoted => {
                 self.add_token(SpStr, token);
-                self.set_state(5, ch);
+                self.set_state(DoubleQuoted, ch);
             },
-            4 => {
+            SingleQuoted2 => {
                 token.push(ch);
-                self.set_state(4, ch);
+                self.set_state(SingleQuoted2, ch);
             },
-            5 => {
-                self.set_state(0, ch);
+            DoubleQuoted => {
+                self.set_state(Start, ch);
             },
-            6 => {
+            DoubleQuoted2 => {
                 self.add_token(DqStr, token);
-                self.set_state(0, ch);
-            },
-            _ => {
-                eprintln!("Received double-quote in unknown state: {}", self.state);
+                self.set_state(Start, ch);
             },
         }
 
     }
 
-    fn saw_bspace_off(&mut self) {
-        self.saw_bspace = false;
+    fn saw_bslash_off(&mut self) {
+        self.saw_bslash = false;
     }
 
-    fn saw_bspace_on(&mut self) {
-        self.saw_bspace = true;
+    fn saw_bslash_on(&mut self) {
+        self.saw_bslash = true;
     }
 
-    fn handle_bspace(&mut self, token: &mut String) {
+    fn handle_bslash(&mut self, token: &mut String) {
         let ch = '\\';
 
         match self.is_squoted_state() {
             true => self.handle_other(ch, token),
             false => {
-                if self.saw_bspace {
+                if self.saw_bslash {
                     self.handle_other(ch, token);
                 } else {
                     self.set_state(self.state, ch);
-                    self.saw_bspace_on();
+                    self.saw_bslash_on();
                 }
             },
         }
     }
 
     fn is_squoted_state (&mut self) -> bool {
-        self.state == 2 ||
-            self.state == 4
+        self.state == SingleQuoted ||
+            self.state == SingleQuoted2 
     }
 
-    fn process_input(&mut self, rest: &str) {
+    /* main() function */
+    fn process_input(&mut self, cmd_line: &str) {
 
         let mut token = String::with_capacity(15);
 
         //println!("rest: {rest}");
 
-        for ch in rest.chars() {
+        for ch in cmd_line.chars() {
             match ch {
                 ' '  => self.handle_space(&mut token),
                 '\'' => self.handle_squote(&mut token),
                 '\"' => self.handle_dquote(&mut token),
-                '\\' => self.handle_bspace(&mut token),
+                '\\' => self.handle_bslash(&mut token),
+                '|' => self.handle_pipe(&mut token),
                 _ => self.handle_other(ch, &mut token),
             }
         }
@@ -318,10 +377,11 @@ impl StateMachine {
         self.handle_end_of_string(&mut token);
         //println!("tokens: {:?}", self.tokens);
 
-        self.generate_args();
+        self.generate_cmds();
     }
 
-    fn generate_args(&mut self) {
+    fn generate_cmds(&mut self) {
+        let mut shell_cmd = ShellCommand::new();
         let mut arg = String::new();
         for token in &self.tokens {
             match token.0 {
@@ -330,22 +390,32 @@ impl StateMachine {
                 DqStr => arg.push_str(&token.1),
                 Space => {
                     if !arg.is_empty() {
-                        self.args.push(arg.clone());
+                        shell_cmd.args.push(arg.clone());
                         arg.clear();
                     }
                 },
+                Pipe => {
+                    if !arg.is_empty() {
+                        shell_cmd.args.push(arg.clone());
+                        arg.clear();
+                    }
+
+                    self.shell_cmds.push(shell_cmd);
+                    shell_cmd = ShellCommand::new(); 
+                }
             }
         }
+        self.shell_cmds.push(shell_cmd);
 
         //println!("Args: {v:?}");
     }
 
-    fn get_args(&self) -> &Vec<String> {
-        &self.args
+    fn get_shell_cmds(&self) -> &Vec<ShellCommand> {
+        &self.shell_cmds
     }
 }
 
-fn add_args_and_redirect(cmd: &mut Command, input_vec: &Vec<String>) {
+fn add_args_and_redirect(cmd: &mut Command, input_vec: &[String]) {
     let mut state = 0;
     let mut append = false;
     input_vec.iter().skip(1).for_each(|arg| {
@@ -411,20 +481,30 @@ fn add_args_and_redirect(cmd: &mut Command, input_vec: &Vec<String>) {
     });
     if state == 1 {
         println!("Syntax error near unexpected token 'newline'!");
-        return;
     }
 
 }
 
-fn process_cmdline(input_vec: &Vec<String>) {
+fn process_cmdline(input_vec: &[String], reader: Option<PipeReader>,
+    writer: Option<PipeWriter>) -> Option<Child> {
 
-    let Some(first) = input_vec.get(0) else { 
-        return; /* v is empty */
+    let Some(first) = input_vec.first() else { 
+        return None; /* v is empty */
     };
 
     let mut cmd = Command::new(first);
 
     add_args_and_redirect(&mut cmd, input_vec);
+
+    match reader {
+        Some(reader) => { cmd.stdin(reader); },
+        None => {}
+    }
+
+    match writer {
+        Some(writer) => { cmd.stdout(writer); },
+        None => {}
+    }
 
     let mut child = match cmd.spawn() {
         Ok(ch) => ch,
@@ -434,28 +514,32 @@ fn process_cmdline(input_vec: &Vec<String>) {
             } else {
                 println!("{e}");
             }
-            return;
+            return None;
         }
     };
 
+    Some(child)
+
+    /*
     match child.wait() {
         Ok(_) => (),
         Err(e) => {
             println!("{e}");
         },
     }
+    */
 }
 
 fn process_exit() {
     std::process::exit(0);
 }
 
-fn process_echo(input: &Vec<String>) {
+fn process_echo(input: &[String]) {
     if input.len() <= 1 {
         return;
     }
 
-    input.into_iter()
+    input.iter()
         .skip(1)
         .for_each(|arg| print!("{arg} "));
     println!();
@@ -488,8 +572,7 @@ fn find_file(file_name: &str) -> Option<fs::DirEntry> {
     it
 }
 
-
-fn process_type(input: &Vec<String>) {
+fn process_type(input: &[String]) {
 
     let Some(first) = input.get(1) else {
         /* No arguments were passed to type. */
@@ -528,23 +611,30 @@ impl TabEventHandler {
             },
         };
 
-        let db = path_value.split(":")
-            .map(fs::read_dir)
-            .filter_map(|res| res.ok())
-            .flatten()
-            .filter_map(|res| res.ok())
-            .filter(|dir_entry| 
-                match dir_entry.metadata() {
-                    Ok(m) => !m.is_dir(),
-                    Err(_) => false,
-                })
-            .filter(|dir_entry| is_executable(dir_entry.path()))
-            .map(|dir_entry| dir_entry
-                .file_name()
-                .to_string_lossy()
-                .into_owned())
-            .collect::<Vec<String>>();
+        //let start_time = Instant::now();
+        //println!("No. of dirs in PATH: {}", path_value.split(":").count());
 
+        let db = path_value.split(":")
+                    .map(fs::read_dir)
+                    .filter_map(|res| res.ok())
+                    .flatten()
+                    .filter_map(|res| res.ok()) 
+                    .filter(|dir_entry| 
+                        match dir_entry.metadata() {
+                            Ok(m) => !m.is_dir(),
+                            Err(_) => false,
+                        })
+                    .filter(|dir_entry| is_executable(dir_entry.path()))
+                    .map(|dir_entry| dir_entry
+                        .file_name()
+                        .to_string_lossy()
+                        .into_owned())
+                    .collect::<Vec::<String>>();
+
+        //println!("Elapsed time: {} millis", start_time.elapsed().as_millis());
+
+        //println!("Db: {db:?}");
+        //println!("Db size: {}", db.len());
          db
     }
 
@@ -561,7 +651,7 @@ impl TabEventHandler {
     }
 
     fn common_prefix(matches: &Vec<&String>) -> String {
-        let Some(prefix) = matches.get(0) else {
+        let Some(prefix) = matches.first() else {
             return String::new();
         };
         //println!("prefix: {}", prefix);
@@ -585,9 +675,7 @@ impl TabEventHandler {
             return None;
         };
 
-        let Some(key_event) = kseq.get(0) else {
-            return None;
-        };
+        let key_event = kseq.first()?;
 
         let key_code = key_event.0;
 
@@ -597,9 +685,7 @@ impl TabEventHandler {
     fn get_last_word(ctx: &EventContext) -> Option<String> {
         let line = ctx.line();
         let iter = line.split_whitespace();
-        let Some(last_word) = iter.last() else {
-            return None;
-        };
+        let last_word = iter.last()?;
 
         let last_word = last_word.to_string();
 
@@ -612,12 +698,10 @@ impl TabEventHandler {
         let matches = self.find_all_files_with_prefix(last_word);
 
         match matches.len() {
-            0 => {
-                Some(Cmd::Insert(0, "\x07".to_string()))
-            },
+            0 => Some(Cmd::Insert(0, "\x07".to_string())),
             1 => {
                 let mut to_insert = matches
-                    .get(0)
+                    .first()
                     .unwrap()
                     .strip_prefix(last_word)
                     .unwrap()
@@ -632,24 +716,21 @@ impl TabEventHandler {
                 let to_insert = common.strip_prefix(last_word)
                                         .unwrap()
                                         .to_string();
-
-                if to_insert.is_empty() {
-                    if not_first_tab {
-
-                        let all_matches = matches.iter()
-                                .fold("".to_string(), |acc, x|  acc + "  " + x);
-                        println!("");
-                        println!("{}", all_matches.trim_start());
-                        return Some(Cmd::Repaint);
-                    } else { 
-                        return Some(Cmd::Insert(0, '\x07'.to_string()))
-                    }
+                if !to_insert.is_empty() {
+                    return Some(Cmd::Insert(0, to_insert));
                 }
 
-                Some(Cmd::Insert(0, to_insert))
+                if not_first_tab {
+                    let all_matches = matches.iter()
+                            .fold("".to_string(), |acc, x|  acc + "  " + x);
+                    println!();
+                    println!("{}", all_matches.trim_start());
+                    return Some(Cmd::Repaint);
+                } 
+
+                Some(Cmd::Insert(0, '\x07'.to_string()))
             }
         }
-
     }
 }
 
@@ -662,17 +743,13 @@ impl ConditionalEventHandler for TabEventHandler {
             ctx: &EventContext,
         ) -> Option<Cmd> {
 
-        let Some(key_code) = TabEventHandler::get_key_code(evt) else {
-            return None;
-        };
+        let key_code = TabEventHandler::get_key_code(evt)?;
 
         if key_code != KeyCode::Tab {
             return None;
         } 
 
-        let Some(mut last_word) = TabEventHandler::get_last_word(ctx) else {
-            return None;
-        };
+        let mut last_word = TabEventHandler::get_last_word(ctx)?; 
 
         let not_first_tab = last_word.ends_with("\x07");
 
@@ -699,15 +776,12 @@ fn main() -> ExitCode {
         return ExitCode::from(1);
     };
 
-
     editor.bind_sequence(KeyEvent::from('\t'), 
         EventHandler::Conditional(Box::new(TabEventHandler::new())));
-
 
     let prompt = "$ ";
 
     loop {
-
         let mut input = match editor.readline(prompt) {
             Ok(input) => input,
             Err(ReadlineError::Eof) =>{
@@ -733,25 +807,79 @@ fn main() -> ExitCode {
         }
 
         let mut sm = StateMachine::new();
-        sm.process_input(&trimmed);
+        sm.process_input(trimmed);
 
-        let input_vec = sm.get_args();
+        let shell_cmds = sm.get_shell_cmds();
+        match shell_cmds.len() {
+            0 => {
+                continue;
+            },
+            1 => {
+                let shell_cmd = shell_cmds.first().unwrap();
+                let input_vec = shell_cmd.get_args();
 
-        let Some(first) = input_vec.get(0) else { 
-            /* v is empty */
-            input.clear();
-            continue;
-        };
-        
-        match first.as_str() {
-            "exit" => process_exit(),
-            // "echo" => process_echo(input_vec),
-            "type" => process_type(input_vec),
-            _ => process_cmdline(input_vec),
+                let Some(first) = input_vec.first() else { 
+                    /* v is empty */
+                    input.clear();
+                    continue;
+                };
+                
+                match first.as_str() {
+                    "exit" => process_exit(),
+                    // "echo" => process_echo(input_vec),
+                    "type" => process_type(input_vec),
+                    _ => {
+                        let opt_child = process_cmdline(input_vec, None, None);
+                        let Some(mut child) = opt_child else {
+                            continue;
+                        };
+
+                        match child.wait() { 
+                            Ok(_) => (), Err(e) => { println!("{e}"); }, 
+                        }
+
+                    }
+                }
+            },
+            2 => {
+                let (pipe_reader, pipe_writer) = match pipe() {
+                    Ok((reader, writer)) => (reader, writer),
+                    Err(e) => {
+                        println!("Failed to create a pipe: {e}");
+                        continue;
+                    }
+                };
+
+                let shell_cmd_02 = shell_cmds.get(1).unwrap();
+                let input_vec = shell_cmd_02.get_args();
+                let opt_child_02 = process_cmdline(input_vec, Some(pipe_reader), None);
+                let Some(mut child_02) = opt_child_02 else {
+                    continue;
+                };
+
+                let shell_cmd_01 = shell_cmds.first().unwrap();
+                let input_vec = shell_cmd_01.get_args();
+                let opt_child_01 = process_cmdline(input_vec, None, Some(pipe_writer));
+                let Some(mut child_01) = opt_child_01 else {
+                    continue;
+                };
+
+                match child_01.wait() { 
+                    Ok(_) => (), Err(e) => { println!("{e}"); }, 
+               }
+
+                match child_02.wait() { 
+                    Ok(_) => (), Err(e) => { println!("{e}"); }, 
+                }
+
+            },
+            _ => {
+                println!("More than 2 shell cmds!");
+            },
         }
 
         input.clear();
     }
 
-    return ExitCode::from(1);
+    ExitCode::from(1)
 }
