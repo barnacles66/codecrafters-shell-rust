@@ -62,11 +62,65 @@ impl ShellCommand {
     fn new() -> Self {
         Self {
             args: Vec::<String>::new(),
+            /*
+            program_name: String::new(),
+            program_args: Vec::<String>::new(),
+            */
         }
     }
 
     fn get_args(&self) -> &Vec<String> {
         &self.args
+    }
+
+    fn has_no_arg(&self) -> bool {
+        self.args.is_empty()
+    }
+
+    fn process_cmdline(&self, reader: Option<PipeReader>,
+        writer: Option<PipeWriter>) -> Option<Child> {
+
+        let input_vec = &self.get_args();
+
+        let Some(first) = input_vec.first() else { 
+            return None; /* v is empty */
+        };
+
+        if first.as_str() == "exit" {
+            process_exit();
+            return None;
+        } 
+
+        if first.as_str() == "type" {
+            process_type(input_vec, writer);
+            return None;
+        }
+
+        let mut cmd = Command::new(first);
+
+        add_args_and_redirect(&mut cmd, input_vec);
+
+        match reader {
+            Some(reader) => { cmd.stdin(reader); }, None => {}
+        }
+
+        match writer {
+            Some(writer) => { cmd.stdout(writer); }, None => {}
+        }
+
+        let child = match cmd.spawn() {
+            Ok(ch) => ch,
+            Err(e) => {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    println!("{}: command not found", first);
+                } else {
+                    println!("{e}");
+                }
+                return None;
+            }
+        };
+
+        Some(child)
     }
 }
 
@@ -485,50 +539,6 @@ fn add_args_and_redirect(cmd: &mut Command, input_vec: &[String]) {
 
 }
 
-fn process_cmdline(input_vec: &[String], reader: Option<PipeReader>,
-    writer: Option<PipeWriter>) -> Option<Child> {
-
-    let Some(first) = input_vec.first() else { 
-        return None; /* v is empty */
-    };
-
-    let mut cmd = Command::new(first);
-
-    add_args_and_redirect(&mut cmd, input_vec);
-
-    match reader {
-        Some(reader) => { cmd.stdin(reader); },
-        None => {}
-    }
-
-    match writer {
-        Some(writer) => { cmd.stdout(writer); },
-        None => {}
-    }
-
-    let mut child = match cmd.spawn() {
-        Ok(ch) => ch,
-        Err(e) => {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                println!("{}: command not found", first);
-            } else {
-                println!("{e}");
-            }
-            return None;
-        }
-    };
-
-    Some(child)
-
-    /*
-    match child.wait() {
-        Ok(_) => (),
-        Err(e) => {
-            println!("{e}");
-        },
-    }
-    */
-}
 
 fn process_exit() {
     std::process::exit(0);
@@ -572,21 +582,28 @@ fn find_file(file_name: &str) -> Option<fs::DirEntry> {
     it
 }
 
-fn process_type(input: &[String]) {
+fn process_type(input: &[String], opt_writer: Option<PipeWriter>) {
 
     let Some(first) = input.get(1) else {
         /* No arguments were passed to type. */
         return;
     };
 
-    if first == "exit" || first == "echo" || first == "type" {
-        println!("{} is a shell builtin", first);
-    } else {
+    let msg = match first.as_str() {
+        "exit" => format!("{} is a shell builtin", first),
+        "echo" => format!("{} is a shell builtin", first),
+        "type" => format!("{} is a shell builtin", first),
+        _ => {
+            match find_file(first) {
+                Some(entry) => format!("{first} is {}", entry.path().to_string_lossy()),
+                None => format!("{}: not found", first),
+            }
+        },
+    };
 
-        match find_file(first) {
-            Some(entry) => println!("{first} is {}", entry.path().to_string_lossy()),
-            None => println!("{}: not found", first),
-        }
+    match opt_writer {
+        Some(mut writer) => { let _ = writer.write(msg.as_bytes()); },
+        None => { println!("{}", msg); }
     }
 
 }
@@ -816,30 +833,22 @@ fn main() -> ExitCode {
             },
             1 => {
                 let shell_cmd = shell_cmds.first().unwrap();
-                let input_vec = shell_cmd.get_args();
 
-                let Some(first) = input_vec.first() else { 
-                    /* v is empty */
+                if shell_cmd.has_no_arg() {
+                    /* An empty line */
                     input.clear();
                     continue;
-                };
-                
-                match first.as_str() {
-                    "exit" => process_exit(),
-                    // "echo" => process_echo(input_vec),
-                    "type" => process_type(input_vec),
-                    _ => {
-                        let opt_child = process_cmdline(input_vec, None, None);
-                        let Some(mut child) = opt_child else {
-                            continue;
-                        };
-
-                        match child.wait() { 
-                            Ok(_) => (), Err(e) => { println!("{e}"); }, 
-                        }
-
-                    }
                 }
+
+                let opt_child = shell_cmd.process_cmdline(None, None);
+                let Some(mut child) = opt_child else {
+                    continue;
+                };
+
+                match child.wait() { 
+                    Ok(_) => (), Err(e) => { println!("{e}"); }, 
+                }
+
             },
             2 => {
                 let (pipe_reader, pipe_writer) = match pipe() {
@@ -851,15 +860,13 @@ fn main() -> ExitCode {
                 };
 
                 let shell_cmd_02 = shell_cmds.get(1).unwrap();
-                let input_vec = shell_cmd_02.get_args();
-                let opt_child_02 = process_cmdline(input_vec, Some(pipe_reader), None);
+                let opt_child_02 = shell_cmd_02.process_cmdline(Some(pipe_reader), None);
                 let Some(mut child_02) = opt_child_02 else {
                     continue;
                 };
 
                 let shell_cmd_01 = shell_cmds.first().unwrap();
-                let input_vec = shell_cmd_01.get_args();
-                let opt_child_01 = process_cmdline(input_vec, None, Some(pipe_writer));
+                let opt_child_01 = shell_cmd_01.process_cmdline(None, Some(pipe_writer));
                 let Some(mut child_01) = opt_child_01 else {
                     continue;
                 };
