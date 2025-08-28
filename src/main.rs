@@ -786,6 +786,47 @@ impl ConditionalEventHandler for TabEventHandler {
     }
 }
 
+fn process_shell_cmds(shell_cmds: &Vec<ShellCommand>) {
+        let mut children = Vec::<Option<Child>>::new();
+        let mut shell_cmd;
+        let mut opt_child;
+        let (mut prev_pipe_reader, mut prev_pipe_writer);
+        let mut next_pipe_writer = Option::<PipeWriter>::None; 
+
+        for i in (0..shell_cmds.len()).rev() {
+            (prev_pipe_reader, prev_pipe_writer) = match i {
+                0 => { (None, None)},
+                _ => {
+                    let (pipe_reader, pipe_writer) = match pipe() {
+                        Ok((reader, writer)) => (reader, writer),
+                        Err(e) => {
+                            println!("Failed to create a pipe: {e}");
+                            break;
+                        }
+                    };
+                    (Some(pipe_reader), Some(pipe_writer))
+                },
+            };
+
+            shell_cmd = shell_cmds.get(i).unwrap();
+            opt_child = shell_cmd.process_cmdline
+                                        (prev_pipe_reader, next_pipe_writer);
+            children.push(opt_child);
+            next_pipe_writer = prev_pipe_writer;
+        }
+
+        while let Some(opt_child) = children.pop() {
+            match opt_child {
+                Some(mut child) => {
+                    match child.wait() { 
+                        Ok(_) => (), Err(e) => { println!("{e}"); }, 
+                    }
+                },
+                None => {},
+            }
+        }
+}
+
 fn main() -> ExitCode {
 
     let Ok(mut editor) = DefaultEditor::new() else {
@@ -825,65 +866,9 @@ fn main() -> ExitCode {
 
         let mut sm = StateMachine::new();
         sm.process_input(trimmed);
-
         let shell_cmds = sm.get_shell_cmds();
-        match shell_cmds.len() {
-            0 => {
-                continue;
-            },
-            1 => {
-                let shell_cmd = shell_cmds.first().unwrap();
 
-                if shell_cmd.has_no_arg() {
-                    /* An empty line */
-                    input.clear();
-                    continue;
-                }
-
-                let opt_child = shell_cmd.process_cmdline(None, None);
-                let Some(mut child) = opt_child else {
-                    continue;
-                };
-
-                match child.wait() { 
-                    Ok(_) => (), Err(e) => { println!("{e}"); }, 
-                }
-
-            },
-            2 => {
-                let (pipe_reader, pipe_writer) = match pipe() {
-                    Ok((reader, writer)) => (reader, writer),
-                    Err(e) => {
-                        println!("Failed to create a pipe: {e}");
-                        continue;
-                    }
-                };
-
-                let shell_cmd_02 = shell_cmds.get(1).unwrap();
-                let opt_child_02 = shell_cmd_02.process_cmdline(Some(pipe_reader), None);
-                let Some(mut child_02) = opt_child_02 else {
-                    continue;
-                };
-
-                let shell_cmd_01 = shell_cmds.first().unwrap();
-                let opt_child_01 = shell_cmd_01.process_cmdline(None, Some(pipe_writer));
-                let Some(mut child_01) = opt_child_01 else {
-                    continue;
-                };
-
-                match child_01.wait() { 
-                    Ok(_) => (), Err(e) => { println!("{e}"); }, 
-               }
-
-                match child_02.wait() { 
-                    Ok(_) => (), Err(e) => { println!("{e}"); }, 
-                }
-
-            },
-            _ => {
-                println!("More than 2 shell cmds!");
-            },
-        }
+        process_shell_cmds(shell_cmds);
 
         input.clear();
     }
