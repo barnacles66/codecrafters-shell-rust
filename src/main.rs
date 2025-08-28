@@ -593,6 +593,7 @@ fn process_type(input: &[String], opt_writer: Option<PipeWriter>) {
         "exit" => format!("{} is a shell builtin", first),
         "echo" => format!("{} is a shell builtin", first),
         "type" => format!("{} is a shell builtin", first),
+        "history" => format!("{} is a shell builtin", first),
         _ => {
             match find_file(first) {
                 Some(entry) => format!("{first} is {}", entry.path().to_string_lossy()),
