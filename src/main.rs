@@ -1,7 +1,6 @@
 #![allow(unused_imports)]
 #![allow(clippy::never_loop)]
 
-//use std::io::{self, Write};
 use std::option::Option;
 use std::process::{ExitCode, Command, Child};
 use std::env;
@@ -16,20 +15,6 @@ use rustyline::{
 };
 
 use std::io::{Read, Write, pipe, PipeReader, PipeWriter};
-
-//use std::time::Instant;
-
-
-/*
-fn get_first_rest(buffer: &str) -> (&str, &str) {
-    let pos = match buffer.trim().find(char::is_whitespace) {
-        Some(p) => p,
-        None => buffer.len() ,
-    };
-
-    buffer.split_at(pos)
-}
-*/
 
 #[derive (Debug)]
 enum TokenType {
@@ -78,7 +63,8 @@ impl ShellCommand {
     }
 
     fn process_cmdline(&self, reader: Option<PipeReader>,
-        writer: Option<PipeWriter>) -> Option<Child> {
+        writer: Option<PipeWriter>,
+        history: &Vec<String>) -> Option<Child> {
 
         let input_vec = &self.get_args();
 
@@ -93,6 +79,11 @@ impl ShellCommand {
 
         if first.as_str() == "type" {
             process_type(input_vec, writer);
+            return None;
+        }
+
+        if first.as_str() == "history" {
+            process_history(history, writer);
             return None;
         }
 
@@ -609,6 +600,21 @@ fn process_type(input: &[String], opt_writer: Option<PipeWriter>) {
 
 }
 
+fn process_history(history: &Vec<String>, opt_writer: Option<PipeWriter>) {
+
+    let mut msg = history
+                .iter()
+                .enumerate() 
+                .map(|(i, cmd)| format!("    {}  {cmd}\n", i+1))
+                .fold(String::new(), |a, c| a + &c);
+    msg.pop(); /* Remove the last newline */
+
+    match opt_writer {
+        Some(mut writer) => { let _ = writer.write(msg.as_bytes()); },
+        None => { println!("{}", msg); }
+    }
+}
+
 struct TabEventHandler {
     exe_db: Vec<String>,
 }
@@ -787,7 +793,7 @@ impl ConditionalEventHandler for TabEventHandler {
     }
 }
 
-fn process_shell_cmds(shell_cmds: &Vec<ShellCommand>) {
+fn process_shell_cmds(shell_cmds: &Vec<ShellCommand>, history: &Vec<String>) {
         let mut children = Vec::<Option<Child>>::new();
         let mut shell_cmd;
         let mut opt_child;
@@ -811,7 +817,9 @@ fn process_shell_cmds(shell_cmds: &Vec<ShellCommand>) {
 
             shell_cmd = shell_cmds.get(i).unwrap();
             opt_child = shell_cmd.process_cmdline
-                                        (prev_pipe_reader, next_pipe_writer);
+                                        (prev_pipe_reader, 
+                                         next_pipe_writer,
+                                         history);
             children.push(opt_child);
             next_pipe_writer = prev_pipe_writer;
         }
@@ -839,6 +847,7 @@ fn main() -> ExitCode {
         EventHandler::Conditional(Box::new(TabEventHandler::new())));
 
     let prompt = "$ ";
+    let mut history = Vec::<String>::new();
 
     loop {
         let mut input = match editor.readline(prompt) {
@@ -864,12 +873,13 @@ fn main() -> ExitCode {
             input.clear();
             continue;
         }
+        history.push(trimmed.to_string());
 
         let mut sm = StateMachine::new();
         sm.process_input(trimmed);
         let shell_cmds = sm.get_shell_cmds();
 
-        process_shell_cmds(shell_cmds);
+        process_shell_cmds(shell_cmds, &history);
 
         input.clear();
     }
