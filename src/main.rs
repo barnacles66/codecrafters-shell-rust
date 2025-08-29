@@ -66,7 +66,7 @@ impl ShellCommand {
         writer: Option<PipeWriter>,
         history: &Vec<String>) -> Option<Child> {
 
-        let input_vec = &self.get_args();
+        let input_vec = self.get_args();
 
         let Some(first) = input_vec.first() else { 
             return None; /* v is empty */
@@ -83,7 +83,7 @@ impl ShellCommand {
         }
 
         if first.as_str() == "history" {
-            process_history(history, writer);
+            process_history(input_vec, history, writer);
             return None;
         }
 
@@ -600,11 +600,25 @@ fn process_type(input: &[String], opt_writer: Option<PipeWriter>) {
 
 }
 
-fn process_history(history: &Vec<String>, opt_writer: Option<PipeWriter>) {
+fn process_history(input_vec: &Vec<String>, history: &Vec<String>, 
+    opt_writer: Option<PipeWriter>) {
+
+    let n = match input_vec.get(1) {
+        Some(n_string) => {
+            match n_string.parse::<usize>() {
+                Ok(n) => n,
+                Err(_) => history.len(),
+            }
+        },
+        None => history.len(),
+    };
 
     let mut msg = history
                 .iter()
                 .enumerate() 
+                .rev()
+                .take(n)
+                .rev()
                 .map(|(i, cmd)| format!("    {}  {cmd}\n", i+1))
                 .fold(String::new(), |a, c| a + &c);
     msg.pop(); /* Remove the last newline */
