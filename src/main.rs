@@ -7,14 +7,17 @@ use std::env;
 use std::fs;
 use std::fs::OpenOptions;
 use is_executable::is_executable;
-use rustyline::{DefaultEditor, KeyCode, KeyEvent};
+use rustyline::{DefaultEditor, KeyCode, KeyEvent, Config};
 use rustyline::error::ReadlineError;
 use rustyline::{
     Cmd, ConditionalEventHandler, Event, EventContext,
-    EventHandler, RepeatCount, 
+    EventHandler, RepeatCount, Modifiers,
 };
+use rustyline::history::DefaultHistory;
 
 use std::io::{Read, Write, pipe, PipeReader, PipeWriter};
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 #[derive (Debug)]
 enum TokenType {
@@ -64,7 +67,7 @@ impl ShellCommand {
 
     fn process_cmdline(&self, reader: Option<PipeReader>,
         writer: Option<PipeWriter>,
-        history: &Vec<String>) -> Option<Child> {
+        history: &DefaultHistory) -> Option<Child> {
 
         let input_vec = self.get_args();
 
@@ -600,33 +603,53 @@ fn process_type(input: &[String], opt_writer: Option<PipeWriter>) {
 
 }
 
-fn process_history(input_vec: &Vec<String>, history: &Vec<String>, 
+fn process_history(input_vec: &Vec<String>, history: &DefaultHistory, 
     opt_writer: Option<PipeWriter>) {
 
-    let n = match input_vec.get(1) {
+    let (n, take_all) = match input_vec.get(1) {
         Some(n_string) => {
             match n_string.parse::<usize>() {
-                Ok(n) => n,
-                Err(_) => history.len(),
+                Ok(n) => (n, false),
+                Err(_) => {
+                    (0, true)
+                }
             }
         },
-        None => history.len(),
+        None => {
+                (0, true)
+        },
     };
 
-    let mut msg = history
+    let mut msg;
+    
+    if take_all {
+        msg = history
+                    .iter()
+                    .enumerate()
+                    .map(|(i, cmd)| (i+1, cmd))
+                    .map(|(i, cmd)| format!("    {i}  {cmd}\n"))
+                    .fold(String::new(), |a,c| a + &c);
+    } else {
+        let full = history
+                    .iter()
+                    .enumerate()
+                    .map(|(i, cmd)| (i+1, cmd))
+                    .map(|(i, cmd)| format!("    {i}  {cmd}\n"))
+                    .collect::<Vec<String>>();
+        msg = full
                 .iter()
-                .enumerate() 
                 .rev()
                 .take(n)
                 .rev()
-                .map(|(i, cmd)| format!("    {}  {cmd}\n", i+1))
                 .fold(String::new(), |a, c| a + &c);
+    }
     msg.pop(); /* Remove the last newline */
 
     match opt_writer {
         Some(mut writer) => { let _ = writer.write(msg.as_bytes()); },
         None => { println!("{}", msg); }
     }
+
 }
 
 struct TabEventHandler {
@@ -807,7 +830,7 @@ impl ConditionalEventHandler for TabEventHandler {
     }
 }
 
-fn process_shell_cmds(shell_cmds: &Vec<ShellCommand>, history: &Vec<String>) {
+fn process_shell_cmds(shell_cmds: &Vec<ShellCommand>, history: &DefaultHistory) {
         let mut children = Vec::<Option<Child>>::new();
         let mut shell_cmd;
         let mut opt_child;
@@ -852,17 +875,22 @@ fn process_shell_cmds(shell_cmds: &Vec<ShellCommand>, history: &Vec<String>) {
 
 fn main() -> ExitCode {
 
-    let Ok(mut editor) = DefaultEditor::new() else {
+    let config = Config::builder()
+        .history_ignore_dups(false)
+        .unwrap()
+        .build();
+
+    let Ok(mut editor) = DefaultEditor::with_config(config) else {
         println!("Failed to create a rustyline editor.");
         return ExitCode::from(1);
     };
+
+    let mut history = Vec::<String>::new();
 
     editor.bind_sequence(KeyEvent::from('\t'), 
         EventHandler::Conditional(Box::new(TabEventHandler::new())));
 
     let prompt = "$ ";
-    let mut history = Vec::<String>::new();
-
     loop {
         let mut input = match editor.readline(prompt) {
             Ok(input) => input,
@@ -887,13 +915,15 @@ fn main() -> ExitCode {
             input.clear();
             continue;
         }
+        let _ = editor.add_history_entry(trimmed); 
         history.push(trimmed.to_string());
+
 
         let mut sm = StateMachine::new();
         sm.process_input(trimmed);
         let shell_cmds = sm.get_shell_cmds();
 
-        process_shell_cmds(shell_cmds, &history);
+        process_shell_cmds(shell_cmds, &editor.history());
 
         input.clear();
     }
