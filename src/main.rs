@@ -587,6 +587,13 @@ fn find_file(file_name: &str) -> Option<fs::DirEntry> {
     it
 }
 
+fn print_msg(msg: String, opt_writer: Option<PipeWriter>) {
+    match opt_writer {
+        Some(mut writer) => { let _ = writer.write(msg.as_bytes()); },
+        None => { println!("{}", msg); }
+    }
+}
+
 fn process_type(input: &[String], opt_writer: Option<PipeWriter>) {
 
     let Some(first) = input.get(1) else {
@@ -594,25 +601,19 @@ fn process_type(input: &[String], opt_writer: Option<PipeWriter>) {
         return;
     };
 
-    let msg = match first.as_str() {
-        "exit" => format!("{} is a shell builtin", first),
-        "echo" => format!("{} is a shell builtin", first),
-        "type" => format!("{} is a shell builtin", first),
-        "pwd" => format!("{} is a shell builtin", first),
-        "history" => format!("{} is a shell builtin", first),
-        _ => {
+    let builtins = ["exit", "echo", "type", "pwd", "cd", "history"];
+    let msg = match builtins.iter().any(|cmd| first == cmd) {
+        true =>  format!("{} is a shell builtin", first),
+        false => {
             match find_file(first) {
                 Some(entry) => format!("{first} is {}", entry.path().to_string_lossy()),
                 None => format!("{}: not found", first),
             }
-        },
+        }
     };
 
-    match opt_writer {
-        Some(mut writer) => { let _ = writer.write(msg.as_bytes()); },
-        None => { println!("{}", msg); }
-    }
 
+    print_msg(msg, opt_writer);
 }
 
 fn process_history(input_vec: &Vec<String>, history: &DefaultHistory, 
@@ -657,10 +658,7 @@ fn process_history(input_vec: &Vec<String>, history: &DefaultHistory,
     }
     msg.pop(); /* Remove the last newline */
 
-    match opt_writer {
-        Some(mut writer) => { let _ = writer.write(msg.as_bytes()); },
-        None => { println!("{}", msg); }
-    }
+    print_msg(msg, opt_writer);
 
 }
 
@@ -675,10 +673,7 @@ fn process_pwd(opt_writer: Option<PipeWriter>) {
 
     let msg = format!("{}", path.display());
 
-    match opt_writer {
-        Some(mut writer) => { let _ = writer.write(msg.as_bytes()); },
-        None => { println!("{}", msg); }
-    }
+    print_msg(msg, opt_writer);
 }
 
 fn process_cd(input: &[String], opt_writer: Option<PipeWriter>) {
@@ -687,7 +682,17 @@ fn process_cd(input: &[String], opt_writer: Option<PipeWriter>) {
         return;
     };
 
-    let res = env::set_current_dir(new_dir);
+    let mut new_dir = new_dir.clone();
+    if new_dir == "~" {
+        let Some(home) = env::home_dir() else {
+            let msg = String::from("cd: ~: Failed to get home directory");
+            print_msg(msg, opt_writer);
+            return;
+        };
+        new_dir = home.to_string_lossy().into_owned();
+    }
+
+    let res = env::set_current_dir(&new_dir);
 
     let mut msg = String::new();
     match res {
@@ -704,10 +709,7 @@ fn process_cd(input: &[String], opt_writer: Option<PipeWriter>) {
         return;
     }
 
-    match opt_writer {
-        Some(mut writer) => { let _ = writer.write(msg.as_bytes()); },
-        None => { println!("{}", msg); }
-    }
+    print_msg(msg, opt_writer);
 }
 
 
