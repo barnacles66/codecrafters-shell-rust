@@ -61,6 +61,11 @@ impl ShellCommand {
         &self.args
     }
 
+
+    /*
+    fn handle_builtins(&self, input_vec: &[String] opt_writer: Option<PipeWriter>)
+    */
+
     fn process_cmdline(&self, reader: Option<PipeReader>,
         writer: Option<PipeWriter>,
         history: &DefaultHistory) -> Option<Child> {
@@ -88,6 +93,11 @@ impl ShellCommand {
 
         if first.as_str() == "pwd" {
             process_pwd(writer);
+            return None;
+        }
+
+        if first.as_str() == "cd" {
+            process_cd(input_vec, writer);
             return None;
         }
 
@@ -670,6 +680,36 @@ fn process_pwd(opt_writer: Option<PipeWriter>) {
         None => { println!("{}", msg); }
     }
 }
+
+fn process_cd(input: &[String], opt_writer: Option<PipeWriter>) {
+    let Some(new_dir) = input.get(1) else {
+        /* No arguments were passed to type. */
+        return;
+    };
+
+    let res = env::set_current_dir(new_dir);
+
+    let mut msg = String::new();
+    match res {
+        Ok(_) => (),
+        Err(e) => {
+             if e.kind() == std::io::ErrorKind::NotFound {
+                 msg = format!("cd: {}: No such file or directory", new_dir)
+             } else {
+                 msg = format!("cd: {}: {}", new_dir, e);
+             }
+        }
+    }
+    if msg.is_empty() {
+        return;
+    }
+
+    match opt_writer {
+        Some(mut writer) => { let _ = writer.write(msg.as_bytes()); },
+        None => { println!("{}", msg); }
+    }
+}
+
 
 struct TabEventHandler {
     exe_db: Vec<String>,
