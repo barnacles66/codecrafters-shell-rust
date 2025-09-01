@@ -50,10 +50,6 @@ impl ShellCommand {
     fn new() -> Self {
         Self {
             args: Vec::<String>::new(),
-            /*
-            program_name: String::new(),
-            program_args: Vec::<String>::new(),
-            */
         }
     }
 
@@ -61,14 +57,9 @@ impl ShellCommand {
         &self.args
     }
 
-
-    /*
-    fn handle_builtins(&self, input_vec: &[String] opt_writer: Option<PipeWriter>)
-    */
-
     fn process_cmdline(&self, reader: Option<PipeReader>,
         writer: Option<PipeWriter>,
-        history: &DefaultHistory) -> Option<Child> {
+        editor: &mut DefaultEditor) -> Option<Child> {
 
         let input_vec = self.get_args();
 
@@ -87,7 +78,7 @@ impl ShellCommand {
         }
 
         if first.as_str() == "history" {
-            process_history(input_vec, history, writer);
+            process_history(input_vec, editor, writer);
             return None;
         }
 
@@ -544,7 +535,6 @@ fn add_args_and_redirect(cmd: &mut Command, input_vec: &[String]) {
 
 }
 
-
 fn process_exit() {
     std::process::exit(0);
 }
@@ -560,7 +550,7 @@ fn process_echo(input: &[String]) {
     println!();
 }
 
-fn find_file(file_name: &str) -> Option<fs::DirEntry> {
+fn find_exe(file_name: &str) -> Option<fs::DirEntry> {
     let path_value = match env::var("PATH") {
         Ok(value) => value,
         Err(e) => {
@@ -605,7 +595,7 @@ fn process_type(input: &[String], opt_writer: Option<PipeWriter>) {
     let msg = match builtins.iter().any(|cmd| first == cmd) {
         true =>  format!("{} is a shell builtin", first),
         false => {
-            match find_file(first) {
+            match find_exe(first) {
                 Some(entry) => format!("{first} is {}", entry.path().to_string_lossy()),
                 None => format!("{}: not found", first),
             }
@@ -616,33 +606,48 @@ fn process_type(input: &[String], opt_writer: Option<PipeWriter>) {
     print_msg(msg, opt_writer);
 }
 
-fn process_history(input_vec: &Vec<String>, history: &DefaultHistory, 
+fn process_history(input_vec: &Vec<String>, editor: &mut DefaultEditor, 
     opt_writer: Option<PipeWriter>) {
 
-    let (n, take_all) = match input_vec.get(1) {
-        Some(n_string) => {
-            match n_string.parse::<usize>() {
-                Ok(n) => (n, false),
-                Err(_) => {
-                    (0, true)
-                }
-            }
-        },
-        None => {
-                (0, true)
-        },
-    };
+    let cmd_type; /* 0: list all, 1: list last n, 2: load */
+    let mut n_cmds = 0;
+
+    loop {
+        let Some(first_arg) = input_vec.get(1) else {
+            cmd_type = 0;
+            break;
+        };
+
+        if let Ok(n) = first_arg.parse::<usize>() {
+                n_cmds = n;
+                cmd_type = 1;
+                break;
+        };
+
+        if first_arg == "-r" {
+            cmd_type = 2;
+            break;
+        }
+
+        cmd_type = 0;
+
+        break;
+    }
+
 
     let mut msg;
     
-    if take_all {
+    let history = editor.history();
+    if 0 == cmd_type {
         msg = history
                     .iter()
                     .enumerate()
                     .map(|(i, cmd)| (i+1, cmd))
                     .map(|(i, cmd)| format!("    {i}  {cmd}\n"))
                     .fold(String::new(), |a,c| a + &c);
-    } else {
+        msg.pop(); /* Remove the last newline */
+        print_msg(msg, opt_writer);
+    } else if 1 == cmd_type {
         let full = history
                     .iter()
                     .enumerate()
@@ -652,14 +657,18 @@ fn process_history(input_vec: &Vec<String>, history: &DefaultHistory,
         msg = full
                 .iter()
                 .rev()
-                .take(n)
+                .take(n_cmds)
                 .rev()
                 .fold(String::new(), |a, c| a + &c);
+        msg.pop(); /* Remove the last newline */
+        print_msg(msg, opt_writer);
+    } else {
+        let Some(history_file) = input_vec.get(2) else {
+            return;
+        };
+
+        let _ = editor.load_history(history_file);
     }
-    msg.pop(); /* Remove the last newline */
-
-    print_msg(msg, opt_writer);
-
 }
 
 fn process_pwd(opt_writer: Option<PipeWriter>) {
@@ -891,7 +900,7 @@ impl ConditionalEventHandler for TabEventHandler {
     }
 }
 
-fn process_shell_cmds(shell_cmds: &Vec<ShellCommand>, history: &DefaultHistory) {
+fn process_shell_cmds(shell_cmds: &Vec<ShellCommand>, editor: &mut DefaultEditor) {
         let mut children = Vec::<Option<Child>>::new();
         let mut shell_cmd;
         let mut opt_child;
@@ -917,7 +926,7 @@ fn process_shell_cmds(shell_cmds: &Vec<ShellCommand>, history: &DefaultHistory) 
             opt_child = shell_cmd.process_cmdline
                                         (prev_pipe_reader, 
                                          next_pipe_writer,
-                                         history);
+                                         editor);
             children.push(opt_child);
             next_pipe_writer = prev_pipe_writer;
         }
@@ -984,7 +993,7 @@ fn main() -> ExitCode {
         sm.process_input(trimmed);
         let shell_cmds = sm.get_shell_cmds();
 
-        process_shell_cmds(shell_cmds, &editor.history());
+        process_shell_cmds(shell_cmds, &mut editor);
 
         input.clear();
     }
