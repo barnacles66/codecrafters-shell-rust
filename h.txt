@@ -1,4 +1,4 @@
 ls
-echo "Hello"
 date
+history -w h.txt
 

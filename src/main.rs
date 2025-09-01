@@ -5,6 +5,7 @@ use std::option::Option;
 use std::process::{ExitCode, Command, Child};
 use std::env;
 use std::fs;
+use std::fs::File;
 use std::fs::OpenOptions;
 use is_executable::is_executable;
 use rustyline::{DefaultEditor, KeyCode, KeyEvent, Config};
@@ -609,7 +610,7 @@ fn process_type(input: &[String], opt_writer: Option<PipeWriter>) {
 fn process_history(input_vec: &Vec<String>, editor: &mut DefaultEditor, 
     opt_writer: Option<PipeWriter>) {
 
-    let cmd_type; /* 0: list all, 1: list last n, 2: load */
+    let cmd_type; /* 0: list all, 1: list last n, 2: load, 3: write*/
     let mut n_cmds = 0;
 
     loop {
@@ -629,11 +630,15 @@ fn process_history(input_vec: &Vec<String>, editor: &mut DefaultEditor,
             break;
         }
 
+        if first_arg == "-w" {
+            cmd_type = 3;
+            break;
+        }
+
         cmd_type = 0;
 
         break;
     }
-
 
     let mut msg;
     
@@ -662,12 +667,29 @@ fn process_history(input_vec: &Vec<String>, editor: &mut DefaultEditor,
                 .fold(String::new(), |a, c| a + &c);
         msg.pop(); /* Remove the last newline */
         print_msg(msg, opt_writer);
-    } else {
+    } else if 2 == cmd_type {
         let Some(history_file) = input_vec.get(2) else {
             return;
         };
 
         let _ = editor.load_history(history_file);
+    } else if 3 == cmd_type {
+        let Some(history_file) = input_vec.get(2) else {
+            return;
+        };
+
+        let Ok(mut f) = File::create(history_file) else {
+            println!("Failed to create history file!");
+            return;
+        };
+
+        for cmd in history {
+            let entry = format!("{cmd}\n");
+            let Ok(_) = f.write_all(entry.as_bytes()) else {
+                break;
+            };
+        }
+        let _ = f.flush();
     }
 }
 
