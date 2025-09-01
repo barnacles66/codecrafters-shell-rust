@@ -61,10 +61,6 @@ impl ShellCommand {
         &self.args
     }
 
-    fn has_no_arg(&self) -> bool {
-        self.args.is_empty()
-    }
-
     fn process_cmdline(&self, reader: Option<PipeReader>,
         writer: Option<PipeWriter>,
         history: &DefaultHistory) -> Option<Child> {
@@ -87,6 +83,11 @@ impl ShellCommand {
 
         if first.as_str() == "history" {
             process_history(input_vec, history, writer);
+            return None;
+        }
+
+        if first.as_str() == "pwd" {
+            process_pwd(writer);
             return None;
         }
 
@@ -587,6 +588,7 @@ fn process_type(input: &[String], opt_writer: Option<PipeWriter>) {
         "exit" => format!("{} is a shell builtin", first),
         "echo" => format!("{} is a shell builtin", first),
         "type" => format!("{} is a shell builtin", first),
+        "pwd" => format!("{} is a shell builtin", first),
         "history" => format!("{} is a shell builtin", first),
         _ => {
             match find_file(first) {
@@ -650,6 +652,23 @@ fn process_history(input_vec: &Vec<String>, history: &DefaultHistory,
         None => { println!("{}", msg); }
     }
 
+}
+
+fn process_pwd(opt_writer: Option<PipeWriter>) {
+    let path = match env::current_dir() {
+        Ok(path) => path,
+        Err(e) => {
+            eprintln!("Failed to get current dir: {e}");
+            return;
+        },
+    };
+
+    let msg = format!("{}", path.display());
+
+    match opt_writer {
+        Some(mut writer) => { let _ = writer.write(msg.as_bytes()); },
+        None => { println!("{}", msg); }
+    }
 }
 
 struct TabEventHandler {
