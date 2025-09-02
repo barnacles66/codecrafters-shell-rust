@@ -69,7 +69,7 @@ impl ShellCommand {
         };
 
         if first.as_str() == "exit" {
-            process_exit();
+            process_exit(my_shell);
             return None;
         } 
 
@@ -536,7 +536,8 @@ fn add_args_and_redirect(cmd: &mut Command, input_vec: &[String]) {
 
 }
 
-fn process_exit() {
+fn process_exit(my_shell: &mut MyShell) {
+    my_shell.on_exit();
     std::process::exit(0);
 }
 
@@ -652,13 +653,8 @@ fn process_history_load(input_vec: &Vec<String>, my_shell: &mut MyShell) {
     let _ = my_shell.editor.load_history(history_file);
 }
 
-fn process_history_write(input_vec: &Vec<String>, my_shell: &mut MyShell) {
-
+fn process_history_write_02(history_file: &String, my_shell: &mut MyShell) {
     let history = my_shell.editor.history();
-    let Some(history_file) = input_vec.get(2) else {
-        return;
-    };
-
     let Ok(mut f) = File::create(history_file) else {
         println!("Failed to create history file!");
         return;
@@ -677,6 +673,16 @@ fn process_history_write(input_vec: &Vec<String>, my_shell: &mut MyShell) {
         Ok(_) => (),
         Err(e) => {eprintln!("Failed to flush contents to history file: {e}");}
     }
+
+}
+
+fn process_history_write(input_vec: &Vec<String>, my_shell: &mut MyShell) {
+
+    let Some(history_file) = input_vec.get(2) else {
+        return;
+    };
+    process_history_write_02(&history_file, my_shell);
+
 }
 
 fn process_history_append(input_vec: &Vec<String>, my_shell: &mut MyShell) {
@@ -1025,6 +1031,16 @@ fn process_shell_cmds(shell_cmds: &Vec<ShellCommand>, my_shell: &mut MyShell) {
 struct MyShell {
     editor: DefaultEditor,
     n_cmds_written: usize,
+    history_file_name: String,
+}
+
+impl MyShell {
+    fn on_exit(&mut self) {
+        if !self.history_file_name.is_empty() {
+            let hfile = self.history_file_name.clone();
+            process_history_write_02(&hfile, self);
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -1034,28 +1050,36 @@ fn main() -> ExitCode {
         .unwrap()
         .build();
 
-    let Ok(editor) = DefaultEditor::with_config(config) else {
+    let Ok(mut editor) = DefaultEditor::with_config(config) else {
         println!("Failed to create a rustyline editor.");
         return ExitCode::from(1);
     };
 
+
+    editor.bind_sequence(KeyEvent::from('\t'), 
+        EventHandler::Conditional(Box::new(TabEventHandler::new())));
+
+    let history_file_name;
+    match env::var("HISTFILE") {
+        Ok(file_name) => {
+            history_file_name = file_name;
+            match editor.load_history(&history_file_name) {
+                Ok(_) => (),
+                Err(e) => {
+                    println!("Failed to load history from {history_file_name}: {e}");
+                },
+            }
+        },
+        Err(_) => {
+            history_file_name = String::new();
+        },
+    }
+
     let mut my_shell = MyShell {
         editor: editor,
         n_cmds_written: 0,
+        history_file_name,
     };
-
-    my_shell.editor.bind_sequence(KeyEvent::from('\t'), 
-        EventHandler::Conditional(Box::new(TabEventHandler::new())));
-
-    match env::var("HISTFILE") {
-        Ok(file_name) => {
-            match my_shell.editor.load_history(&file_name) {
-                Ok(_) => (),
-                Err(e) => {println!("Failed to load history from {file_name}: {e}");},
-            }
-        },
-        Err(_) => {},
-    }
 
     let prompt = "$ ";
     loop {
@@ -1092,6 +1116,8 @@ fn main() -> ExitCode {
 
         input.clear();
     }
+
+    my_shell.on_exit();
 
     ExitCode::from(1)
 }
