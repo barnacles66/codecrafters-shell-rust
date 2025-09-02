@@ -1047,6 +1047,16 @@ fn main() -> ExitCode {
     my_shell.editor.bind_sequence(KeyEvent::from('\t'), 
         EventHandler::Conditional(Box::new(TabEventHandler::new())));
 
+    match env::var("HISTFILE") {
+        Ok(file_name) => {
+            match my_shell.editor.load_history(&file_name) {
+                Ok(_) => (),
+                Err(e) => {println!("Failed to load history from {file_name}: {e}");},
+            }
+        },
+        Err(_) => {},
+    }
+
     let prompt = "$ ";
     loop {
         let mut input = match my_shell.editor.readline(prompt) {
