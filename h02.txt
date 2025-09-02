@@ -1,0 +1,8 @@
+ls
+history
+ls
+rm h.txt h01.txt h03.txt
+ls
+history
+history -w h02.txt
+history -a h02.txt

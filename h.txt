@@ -1,4 +1,0 @@
-ls
-date
-history -w h.txt
-

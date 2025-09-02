@@ -1,0 +1,6 @@
+ls
+date
+echo
+history -w h04.txt
+cat h04.txt
+history -a h04.txt

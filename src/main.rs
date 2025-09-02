@@ -60,7 +60,7 @@ impl ShellCommand {
 
     fn process_cmdline(&self, reader: Option<PipeReader>,
         writer: Option<PipeWriter>,
-        editor: &mut DefaultEditor) -> Option<Child> {
+        my_shell: &mut MyShell) -> Option<Child> {
 
         let input_vec = self.get_args();
 
@@ -79,7 +79,7 @@ impl ShellCommand {
         }
 
         if first.as_str() == "history" {
-            process_history(input_vec, editor, writer);
+            process_history(input_vec, my_shell, writer);
             return None;
         }
 
@@ -607,10 +607,112 @@ fn process_type(input: &[String], opt_writer: Option<PipeWriter>) {
     print_msg(msg, opt_writer);
 }
 
-fn process_history(input_vec: &Vec<String>, editor: &mut DefaultEditor, 
+fn process_history_list_all(my_shell: &mut MyShell, 
     opt_writer: Option<PipeWriter>) {
 
-    let cmd_type; /* 0: list all, 1: list last n, 2: load, 3: write*/
+    let history = my_shell.editor.history();
+    let mut msg = history
+                .iter()
+                .enumerate()
+                .map(|(i, cmd)| (i+1, cmd))
+                .map(|(i, cmd)| format!("    {i}  {cmd}\n"))
+                .fold(String::new(), |a,c| a + &c);
+    msg.pop(); /* Remove the last newline */
+    print_msg(msg, opt_writer);
+
+}
+
+fn process_history_list_n(my_shell: &mut MyShell,
+    opt_writer: Option<PipeWriter>,
+    n_cmds: usize) {
+
+    let history = my_shell.editor.history();
+    let full = history
+                .iter()
+                .enumerate()
+                .map(|(i, cmd)| (i+1, cmd))
+                .map(|(i, cmd)| format!("    {i}  {cmd}\n"))
+                .collect::<Vec<String>>();
+    let mut msg = full
+            .iter()
+            .rev()
+            .take(n_cmds)
+            .rev()
+            .fold(String::new(), |a, c| a + &c);
+    msg.pop(); /* Remove the last newline */
+    print_msg(msg, opt_writer);
+
+}
+
+fn process_history_load(input_vec: &Vec<String>, my_shell: &mut MyShell) {
+    let Some(history_file) = input_vec.get(2) else {
+        return;
+    };
+
+    let _ = my_shell.editor.load_history(history_file);
+}
+
+fn process_history_write(input_vec: &Vec<String>, my_shell: &mut MyShell) {
+
+    let history = my_shell.editor.history();
+    let Some(history_file) = input_vec.get(2) else {
+        return;
+    };
+
+    let Ok(mut f) = File::create(history_file) else {
+        println!("Failed to create history file!");
+        return;
+    };
+
+    let mut n_written = 0;
+    for cmd in history {
+        let entry = format!("{cmd}\n");
+        let Ok(_) = f.write_all(entry.as_bytes()) else {
+            break;
+        };
+        n_written += 1;
+    }
+    my_shell.n_cmds_written = n_written;
+    match f.flush() {
+        Ok(_) => (),
+        Err(e) => {eprintln!("Failed to flush contents to history file: {e}");}
+    }
+}
+
+fn process_history_append(input_vec: &Vec<String>, my_shell: &mut MyShell) {
+    let history = my_shell.editor.history();
+    let Some(history_file) = input_vec.get(2) else {
+        return;
+    };
+
+    let Ok(mut f) = OpenOptions::new().append(true).open(history_file) else {
+        println!("Failed to open history file in append mode!");
+        return;
+    };
+
+    let history = history
+                     .iter()
+                     .skip(my_shell.n_cmds_written);
+    let mut n_written = 0;
+    for cmd in history {
+        let entry = format!("{cmd}\n");
+        let Ok(_) = f.write_all(entry.as_bytes()) else {
+            break;
+        };
+        n_written += 1;
+    }
+    my_shell.n_cmds_written += n_written;
+
+    match f.flush() {
+        Ok(_) => (),
+        Err(e) => {eprintln!("Failed to flush contents to history file: {e}");}
+    }
+}
+
+fn process_history(input_vec: &Vec<String>, my_shell: &mut MyShell, 
+    opt_writer: Option<PipeWriter>) {
+
+    let cmd_type; /* 0: list all, 1: list last n, 2: load, 3: write, 4: append*/
     let mut n_cmds = 0;
 
     loop {
@@ -620,76 +722,31 @@ fn process_history(input_vec: &Vec<String>, editor: &mut DefaultEditor,
         };
 
         if let Ok(n) = first_arg.parse::<usize>() {
-                n_cmds = n;
-                cmd_type = 1;
-                break;
-        };
-
-        if first_arg == "-r" {
+            n_cmds = n;
+            cmd_type = 1;
+        } else if first_arg == "-r" {
             cmd_type = 2;
-            break;
-        }
-
-        if first_arg == "-w" {
+        } else if first_arg == "-w" {
             cmd_type = 3;
-            break;
+        } else if first_arg == "-a" {
+            cmd_type = 4;
+        } else {
+            cmd_type = 0;
         }
-
-        cmd_type = 0;
 
         break;
     }
 
-    let mut msg;
-    
-    let history = editor.history();
     if 0 == cmd_type {
-        msg = history
-                    .iter()
-                    .enumerate()
-                    .map(|(i, cmd)| (i+1, cmd))
-                    .map(|(i, cmd)| format!("    {i}  {cmd}\n"))
-                    .fold(String::new(), |a,c| a + &c);
-        msg.pop(); /* Remove the last newline */
-        print_msg(msg, opt_writer);
+        process_history_list_all(my_shell, opt_writer);
     } else if 1 == cmd_type {
-        let full = history
-                    .iter()
-                    .enumerate()
-                    .map(|(i, cmd)| (i+1, cmd))
-                    .map(|(i, cmd)| format!("    {i}  {cmd}\n"))
-                    .collect::<Vec<String>>();
-        msg = full
-                .iter()
-                .rev()
-                .take(n_cmds)
-                .rev()
-                .fold(String::new(), |a, c| a + &c);
-        msg.pop(); /* Remove the last newline */
-        print_msg(msg, opt_writer);
+        process_history_list_n(my_shell, opt_writer, n_cmds);
     } else if 2 == cmd_type {
-        let Some(history_file) = input_vec.get(2) else {
-            return;
-        };
-
-        let _ = editor.load_history(history_file);
+        process_history_load(input_vec, my_shell);
     } else if 3 == cmd_type {
-        let Some(history_file) = input_vec.get(2) else {
-            return;
-        };
-
-        let Ok(mut f) = File::create(history_file) else {
-            println!("Failed to create history file!");
-            return;
-        };
-
-        for cmd in history {
-            let entry = format!("{cmd}\n");
-            let Ok(_) = f.write_all(entry.as_bytes()) else {
-                break;
-            };
-        }
-        let _ = f.flush();
+        process_history_write(input_vec, my_shell);
+    } else if 4 == cmd_type {
+        process_history_append(input_vec, my_shell);
     }
 }
 
@@ -922,7 +979,7 @@ impl ConditionalEventHandler for TabEventHandler {
     }
 }
 
-fn process_shell_cmds(shell_cmds: &Vec<ShellCommand>, editor: &mut DefaultEditor) {
+fn process_shell_cmds(shell_cmds: &Vec<ShellCommand>, my_shell: &mut MyShell) {
         let mut children = Vec::<Option<Child>>::new();
         let mut shell_cmd;
         let mut opt_child;
@@ -948,7 +1005,7 @@ fn process_shell_cmds(shell_cmds: &Vec<ShellCommand>, editor: &mut DefaultEditor
             opt_child = shell_cmd.process_cmdline
                                         (prev_pipe_reader, 
                                          next_pipe_writer,
-                                         editor);
+                                         my_shell);
             children.push(opt_child);
             next_pipe_writer = prev_pipe_writer;
         }
@@ -965,6 +1022,11 @@ fn process_shell_cmds(shell_cmds: &Vec<ShellCommand>, editor: &mut DefaultEditor
         }
 }
 
+struct MyShell {
+    editor: DefaultEditor,
+    n_cmds_written: usize,
+}
+
 fn main() -> ExitCode {
 
     let config = Config::builder()
@@ -972,19 +1034,22 @@ fn main() -> ExitCode {
         .unwrap()
         .build();
 
-    let Ok(mut editor) = DefaultEditor::with_config(config) else {
+    let Ok(editor) = DefaultEditor::with_config(config) else {
         println!("Failed to create a rustyline editor.");
         return ExitCode::from(1);
     };
 
-    let mut history = Vec::<String>::new();
+    let mut my_shell = MyShell {
+        editor: editor,
+        n_cmds_written: 0,
+    };
 
-    editor.bind_sequence(KeyEvent::from('\t'), 
+    my_shell.editor.bind_sequence(KeyEvent::from('\t'), 
         EventHandler::Conditional(Box::new(TabEventHandler::new())));
 
     let prompt = "$ ";
     loop {
-        let mut input = match editor.readline(prompt) {
+        let mut input = match my_shell.editor.readline(prompt) {
             Ok(input) => input,
             Err(ReadlineError::Eof) =>{
                 println!("Ctrl-D");
@@ -1007,15 +1072,13 @@ fn main() -> ExitCode {
             input.clear();
             continue;
         }
-        let _ = editor.add_history_entry(trimmed); 
-        history.push(trimmed.to_string());
-
+        let _ = my_shell.editor.add_history_entry(trimmed); 
 
         let mut sm = StateMachine::new();
         sm.process_input(trimmed);
         let shell_cmds = sm.get_shell_cmds();
 
-        process_shell_cmds(shell_cmds, &mut editor);
+        process_shell_cmds(shell_cmds, &mut my_shell);
 
         input.clear();
     }
