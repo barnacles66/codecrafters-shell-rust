@@ -62,66 +62,63 @@ impl ShellCommand {
         &mut self.args
     }
 
+    fn handle_builtins(&self,
+        first: &String,
+        writer: Option<PipeWriter>,
+        opt_stdout: Option<File>,
+        my_shell: &mut MyShell)  {
+
+        match first.as_str() {
+            "exit" => self.process_exit(my_shell),
+            "type" => self.process_type(writer, opt_stdout),
+            "history" => self.process_history(my_shell, writer, opt_stdout),
+            "echo" => self.process_echo(writer, opt_stdout),
+            "pwd" => self.process_pwd(writer, opt_stdout),
+            "cd" => self.process_cd(writer, opt_stdout),
+            _ => {
+                panic!();
+            }
+        }
+
+    }
+
+    fn is_builtin(&self, first: &String) -> bool {
+        let builtins = ["exit", "echo", "type", "pwd", "cd", "history"];
+
+        builtins.iter().any(|cmd| first == *cmd) 
+    }
+
     fn process_cmdline(&mut self, reader: Option<PipeReader>,
         writer: Option<PipeWriter>,
         my_shell: &mut MyShell) -> Option<Child> {
 
-        //let input_vec = self.get_args();
+        if self.get_args().is_empty() {
+            return None;
+        }
+
+        let (opt_stdout, opt_stderr) = self.handle_redirect();
 
         let Some(first) = self.get_args().first() else { 
             return None; /* v is empty */
         };
-        let first = first.clone();
 
-        let (opt_stdout, opt_stderr) 
-            = self.add_args_and_redirect();
-
-
-        if first.as_str() == "exit" {
-            self.process_exit(my_shell);
-            return None;
-        } 
-
-        if first.as_str() == "type" {
-            self.process_type(writer, opt_stdout);
+        if self.is_builtin(first) {
+            self.handle_builtins(first, writer, opt_stdout, my_shell); 
             return None;
         }
 
-        if first.as_str() == "history" {
-            self.process_history(my_shell, writer, opt_stdout);
-            return None;
-        }
-
-        if first.as_str() == "echo" {
-            self.process_echo(writer, opt_stdout);
-            return None;
-        }
-
-        if first.as_str() == "pwd" {
-            self.process_pwd(writer, opt_stdout);
-            return None;
-        }
-
-        if first.as_str() == "cd" {
-            self.process_cd(writer, opt_stdout);
-            return None;
-        }
-
-        let mut cmd = Command::new(&first);
+        let mut cmd = Command::new(first);
 
         let input_vec = self.get_args();
-        input_vec.iter().for_each(|arg| {cmd.arg(arg);} );
-
-        /* TODO: Remove redirect related params from input_vec.
-         * Return new stdout and stderr, if any.
-         * Use the returned parameters for builtins also.
-         * Use a bool vec called keep & vec.retain() to keep only 
-         * the required args. see docs for vec.retain() for this.
-         */
+        input_vec.iter().skip(1).for_each(|arg| {cmd.arg(arg);} );
 
         match opt_stdout {
             Some(f) => {cmd.stdout(f);},
-            None => {},
+            None => {
+                match writer {
+                    Some(writer) => { cmd.stdout(writer); }, None => {}
+                }
+            },
         }
 
         match opt_stderr {
@@ -131,10 +128,6 @@ impl ShellCommand {
 
         match reader {
             Some(reader) => { cmd.stdin(reader); }, None => {}
-        }
-
-        match writer {
-            Some(writer) => { cmd.stdout(writer); }, None => {}
         }
 
         let child = match cmd.spawn() {
@@ -152,11 +145,15 @@ impl ShellCommand {
         Some(child)
     }
 
-    fn add_args_and_redirect(&mut self) -> (Option::<File>, Option::<File>){
+    fn handle_redirect(&mut self) -> (Option::<File>, Option::<File>){
         let input_vec = self.get_args();
+        if input_vec.is_empty() {
+            return (None, None);
+        }
+
         let mut state = 0;
         let mut append = false;
-        let mut keep = vec![false; input_vec.len()]; 
+        let mut keep = vec![false; input_vec.len()]; keep[0] = true;
 
         let mut stdout_file = Option::<File>::None;
         let mut stderr_file = Option::<File>::None;
@@ -177,7 +174,6 @@ impl ShellCommand {
                             append = true;
                         }else {
                             *keep_val = true;
-                            // cmd.arg(arg); 
                         }
                     },
                     1 =>  {
@@ -196,7 +192,6 @@ impl ShellCommand {
                         };
 
                         stdout_file = Some(file);
-                        //cmd.stdout(file);
                         append = false;
                     },
                     2 => {
@@ -214,7 +209,6 @@ impl ShellCommand {
                             },
                         };
                         stderr_file = Some(file);
-                        //cmd.stderr(file);
                         append = false;
                     },
                     _ => {
@@ -235,7 +229,6 @@ impl ShellCommand {
         }
 
         (stdout_file, stderr_file)
-
     }
 
     fn process_exit(&self, my_shell: &mut MyShell) {
@@ -247,11 +240,12 @@ impl ShellCommand {
         opt_stdout: Option<File>) {
 
         let input_vec = self.get_args();
-        if input_vec.is_empty() {
+        if input_vec.len() < 2 {
             return;
         }
 
         let mut msg = input_vec.iter()
+            .skip(1)
             .fold(String::new(), |a, c| a + &c + " ");
         msg.pop(); /* Last space */
         msg.push('\n');
@@ -275,7 +269,7 @@ impl ShellCommand {
         opt_stdout: Option<File>) {
         let input_vec = self.get_args();
 
-        let Some(first) = input_vec.get(0) else {
+        let Some(first) = input_vec.get(1) else {
             /* No arguments were passed to type. */
             return;
         };
@@ -331,7 +325,7 @@ impl ShellCommand {
     }
 
     fn process_history_load(&self, input_vec: &Vec<String>, my_shell: &mut MyShell) {
-        let Some(history_file) = input_vec.get(1) else {
+        let Some(history_file) = input_vec.get(2) else {
             return;
         };
 
@@ -341,7 +335,7 @@ impl ShellCommand {
 
     fn process_history_write(&self, input_vec: &Vec<String>, my_shell: &mut MyShell) {
 
-        let Some(history_file) = input_vec.get(1) else {
+        let Some(history_file) = input_vec.get(2) else {
             return;
         };
         process_history_write_02(&history_file, my_shell);
@@ -350,7 +344,7 @@ impl ShellCommand {
 
     fn process_history_append(&self, input_vec: &Vec<String>, my_shell: &mut MyShell) {
         let history = my_shell.editor.history();
-        let Some(history_file) = input_vec.get(1) else {
+        let Some(history_file) = input_vec.get(2) else {
             return;
         };
 
@@ -387,7 +381,7 @@ impl ShellCommand {
         let mut n_cmds = 0;
 
         loop {
-            let Some(first_arg) = input_vec.get(0) else {
+            let Some(first_arg) = input_vec.get(1) else {
                 cmd_type = 0;
                 break;
             };
@@ -438,7 +432,7 @@ impl ShellCommand {
     fn process_cd(&self, opt_writer: Option<PipeWriter>,
         opt_stdout: Option<File>) {
         let input_vec = self.get_args();
-        let Some(new_dir) = input_vec.get(0) else {
+        let Some(new_dir) = input_vec.get(1) else {
             /* No arguments were passed to type. */
             return;
         };
@@ -472,7 +466,6 @@ impl ShellCommand {
 
         self.print_msg(msg, opt_writer, opt_stdout);
     }
-
 }
 
 fn process_history_write_02(history_file: &String, my_shell: &mut MyShell) {
