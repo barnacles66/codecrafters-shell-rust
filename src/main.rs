@@ -1043,43 +1043,43 @@ impl ConditionalEventHandler for TabEventHandler {
 }
 
 fn process_shell_cmds(shell_cmds: &mut [ShellCommand], my_shell: &mut MyShell) {
-        let mut children = Vec::<Option<Child>>::new();
-        let mut shell_cmd;
-        let mut opt_child;
-        let (mut prev_pipe_reader, mut prev_pipe_writer);
-        let mut next_pipe_writer = Option::<PipeWriter>::None; 
+    let mut children = Vec::<Option<Child>>::new();
+    let mut shell_cmd;
+    let mut opt_child;
+    let (mut prev_pipe_reader, mut prev_pipe_writer);
+    let mut next_pipe_writer = Option::<PipeWriter>::None; 
 
-        for i in (0..shell_cmds.len()).rev() {
-            (prev_pipe_reader, prev_pipe_writer) = match i {
-                0 => { (None, None)},
-                _ => {
-                    let (pipe_reader, pipe_writer) = match pipe() {
-                        Ok((reader, writer)) => (reader, writer),
-                        Err(e) => {
-                            println!("Failed to create a pipe: {e}");
-                            break;
-                        }
-                    };
-                    (Some(pipe_reader), Some(pipe_writer))
-                },
-            };
-
-            shell_cmd = shell_cmds.get_mut(i).unwrap();
-            opt_child = shell_cmd.process_cmdline
-                                        (prev_pipe_reader, 
-                                         next_pipe_writer,
-                                         my_shell);
-            children.push(opt_child);
-            next_pipe_writer = prev_pipe_writer;
-        }
-
-        while let Some(opt_child) = children.pop() {
-            if let Some(mut child) = opt_child {
-                    match child.wait() { 
-                        Ok(_) => (), Err(e) => { println!("{e}"); }, 
+    for i in (0..shell_cmds.len()).rev() {
+        (prev_pipe_reader, prev_pipe_writer) = match i {
+            0 => { (None, None)},
+            _ => {
+                let (pipe_reader, pipe_writer) = match pipe() {
+                    Ok((reader, writer)) => (reader, writer),
+                    Err(e) => {
+                        println!("Failed to create a pipe: {e}");
+                        break;
                     }
+                };
+                (Some(pipe_reader), Some(pipe_writer))
+            },
+        };
+
+        shell_cmd = shell_cmds.get_mut(i).unwrap();
+        opt_child = shell_cmd.process_cmdline
+                                    (prev_pipe_reader, 
+                                     next_pipe_writer,
+                                     my_shell);
+        children.push(opt_child);
+        next_pipe_writer = prev_pipe_writer;
+    }
+
+    while let Some(opt_child) = children.pop() {
+        if let Some(mut child) = opt_child {
+            if let Err(e) =  child.wait() { 
+               println!("{e}"); 
             }
         }
+    }
 }
 
 struct MyShell {
