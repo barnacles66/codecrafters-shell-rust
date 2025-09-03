@@ -63,12 +63,12 @@ impl ShellCommand {
     }
 
     fn handle_builtins(&self,
-        first: &String,
+        first: &str,
         writer: Option<PipeWriter>,
         opt_stdout: Option<File>,
         my_shell: &mut MyShell)  {
 
-        match first.as_str() {
+        match first {
             "exit" => self.process_exit(my_shell),
             "type" => self.process_type(writer, opt_stdout),
             "history" => self.process_history(my_shell, writer, opt_stdout),
@@ -115,19 +115,18 @@ impl ShellCommand {
         match opt_stdout {
             Some(f) => {cmd.stdout(f);},
             None => {
-                match writer {
-                    Some(writer) => { cmd.stdout(writer); }, None => {}
+                if let Some(writer) = writer {
+                    cmd.stdout(writer);
                 }
             },
         }
 
-        match opt_stderr {
-            Some(f) => {cmd.stderr(f);},
-            None => {},
+        if let Some(f) = opt_stderr {
+            cmd.stderr(f);
         }
 
-        match reader {
-            Some(reader) => { cmd.stdin(reader); }, None => {}
+        if let Some(reader) = reader {
+            cmd.stdin(reader); 
         }
 
         let child = match cmd.spawn() {
@@ -246,7 +245,7 @@ impl ShellCommand {
 
         let mut msg = input_vec.iter()
             .skip(1)
-            .fold(String::new(), |a, c| a + &c + " ");
+            .fold(String::new(), |a, c| a + c + " ");
         msg.pop(); /* Last space */
         msg.push('\n');
         self.print_msg(msg, opt_writer, opt_stdout);
@@ -265,6 +264,33 @@ impl ShellCommand {
         }
     }
 
+    fn find_exe(&self, file_name: &str) -> Option<fs::DirEntry> {
+        let path_value = match env::var("PATH") {
+            Ok(value) => value,
+            Err(e) => {
+                println!("Failed to get $PATH: {e}");
+                "".to_string()
+            },
+        };
+
+        let it = path_value.split(":")
+            .map(fs::read_dir)
+            .filter_map(|res| res.ok())
+            .flatten()
+            .filter_map(|res| res.ok())
+            .filter(|dir_entry| 
+                match dir_entry.metadata() {
+                    Ok(m) => !m.is_dir(),
+                    Err(_) => false,
+                })
+            .find(|dir_entry| {
+                dir_entry.file_name().to_string_lossy() == file_name 
+                && is_executable(dir_entry.path()) 
+            });
+
+        it
+    }
+
     fn process_type(&self, opt_writer: Option<PipeWriter>,
         opt_stdout: Option<File>) {
         let input_vec = self.get_args();
@@ -278,7 +304,7 @@ impl ShellCommand {
         let msg = match builtins.iter().any(|cmd| first == cmd) {
             true =>  format!("{} is a shell builtin\n", first),
             false => {
-                match find_exe(first) {
+                match self.find_exe(first) {
                     Some(entry) => format!("{first} is {}\n", entry.path().to_string_lossy()),
                     None => format!("{}: not found\n", first),
                 }
@@ -319,12 +345,12 @@ impl ShellCommand {
                 .rev()
                 .take(n_cmds)
                 .rev()
-                .fold(String::new(), |a, c| a + &c);
+                .fold(String::new(), |a, c| a + c);
         self.print_msg(msg, opt_writer, opt_stdout);
 
     }
 
-    fn process_history_load(&self, input_vec: &Vec<String>, my_shell: &mut MyShell) {
+    fn process_history_load(&self, input_vec: &[String], my_shell: &mut MyShell) {
         let Some(history_file) = input_vec.get(2) else {
             return;
         };
@@ -333,16 +359,16 @@ impl ShellCommand {
     }
 
 
-    fn process_history_write(&self, input_vec: &Vec<String>, my_shell: &mut MyShell) {
+    fn process_history_write(&self, input_vec: &[String], my_shell: &mut MyShell) {
 
         let Some(history_file) = input_vec.get(2) else {
             return;
         };
-        process_history_write_02(&history_file, my_shell);
+        process_history_write_02(history_file, my_shell);
 
     }
 
-    fn process_history_append(&self, input_vec: &Vec<String>, my_shell: &mut MyShell) {
+    fn process_history_append(&self, input_vec: &[String], my_shell: &mut MyShell) {
         let history = my_shell.editor.history();
         let Some(history_file) = input_vec.get(2) else {
             return;
@@ -837,34 +863,6 @@ impl StateMachine {
 }
 
 
-fn find_exe(file_name: &str) -> Option<fs::DirEntry> {
-    let path_value = match env::var("PATH") {
-        Ok(value) => value,
-        Err(e) => {
-            println!("Failed to get $PATH: {e}");
-            "".to_string()
-        },
-    };
-
-    let it = path_value.split(":")
-        .map(fs::read_dir)
-        .filter_map(|res| res.ok())
-        .flatten()
-        .filter_map(|res| res.ok())
-        .filter(|dir_entry| 
-            match dir_entry.metadata() {
-                Ok(m) => !m.is_dir(),
-                Err(_) => false,
-            })
-        .find(|dir_entry| {
-            dir_entry.file_name().to_string_lossy() == file_name 
-            && is_executable(dir_entry.path()) 
-        });
-
-    it
-}
-
-
 struct TabEventHandler {
     exe_db: Vec<String>,
 }
@@ -1044,7 +1042,7 @@ impl ConditionalEventHandler for TabEventHandler {
     }
 }
 
-fn process_shell_cmds(shell_cmds: &mut Vec<ShellCommand>, my_shell: &mut MyShell) {
+fn process_shell_cmds(shell_cmds: &mut [ShellCommand], my_shell: &mut MyShell) {
         let mut children = Vec::<Option<Child>>::new();
         let mut shell_cmd;
         let mut opt_child;
@@ -1076,13 +1074,10 @@ fn process_shell_cmds(shell_cmds: &mut Vec<ShellCommand>, my_shell: &mut MyShell
         }
 
         while let Some(opt_child) = children.pop() {
-            match opt_child {
-                Some(mut child) => {
+            if let Some(mut child) = opt_child {
                     match child.wait() { 
                         Ok(_) => (), Err(e) => { println!("{e}"); }, 
                     }
-                },
-                None => {},
             }
         }
 }
