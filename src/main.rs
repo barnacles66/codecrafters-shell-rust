@@ -54,11 +54,11 @@ impl ShellCommand {
         }
     }
 
-    fn get_args(&self) -> &Vec<String> {
-        &self.args
+    fn get_args(&mut self) -> &mut Vec<String> {
+        &mut self.args
     }
 
-    fn process_cmdline(&self, reader: Option<PipeReader>,
+    fn process_cmdline(&mut self, reader: Option<PipeReader>,
         writer: Option<PipeWriter>,
         my_shell: &mut MyShell) -> Option<Child> {
 
@@ -67,6 +67,11 @@ impl ShellCommand {
         let Some(first) = input_vec.first() else { 
             return None; /* v is empty */
         };
+        let first = first.clone();
+
+        let (opt_stdout, opt_stderr) 
+            = add_args_and_redirect(input_vec);
+
 
         if first.as_str() == "exit" {
             process_exit(my_shell);
@@ -74,28 +79,50 @@ impl ShellCommand {
         } 
 
         if first.as_str() == "type" {
-            process_type(input_vec, writer);
+            process_type(input_vec, writer, opt_stdout);
             return None;
         }
 
         if first.as_str() == "history" {
-            process_history(input_vec, my_shell, writer);
+            process_history(input_vec, my_shell, writer, opt_stdout);
+            return None;
+        }
+
+        if first.as_str() == "echo" {
+            process_echo(input_vec, writer, opt_stdout);
             return None;
         }
 
         if first.as_str() == "pwd" {
-            process_pwd(writer);
+            process_pwd(writer, opt_stdout);
             return None;
         }
 
         if first.as_str() == "cd" {
-            process_cd(input_vec, writer);
+            process_cd(input_vec, writer, opt_stdout);
             return None;
         }
 
-        let mut cmd = Command::new(first);
+        let mut cmd = Command::new(&first);
 
-        add_args_and_redirect(&mut cmd, input_vec);
+        input_vec.iter().for_each(|arg| {cmd.arg(arg);} );
+
+        /* TODO: Remove redirect related params from input_vec.
+         * Return new stdout and stderr, if any.
+         * Use the returned parameters for builtins also.
+         * Use a bool vec called keep & vec.retain() to keep only 
+         * the required args. see docs for vec.retain() for this.
+         */
+
+        match opt_stdout {
+            Some(f) => {cmd.stdout(f);},
+            None => {},
+        }
+
+        match opt_stderr {
+            Some(f) => {cmd.stderr(f);},
+            None => {},
+        }
 
         match reader {
             Some(reader) => { cmd.stdin(reader); }, None => {}
@@ -461,12 +488,12 @@ impl StateMachine {
         //println!("Args: {v:?}");
     }
 
-    fn get_shell_cmds(&self) -> &Vec<ShellCommand> {
-        &self.shell_cmds
+    fn get_shell_cmds(&mut self) -> &mut Vec<ShellCommand> {
+        &mut self.shell_cmds
     }
 }
-
-fn add_args_and_redirect(cmd: &mut Command, input_vec: &[String]) {
+/*
+fn add_args_and_redirect(cmd: &mut Command, input_vec: &mut [String]) {
     let mut state = 0;
     let mut append = false;
     input_vec.iter().skip(1).for_each(|arg| {
@@ -535,21 +562,110 @@ fn add_args_and_redirect(cmd: &mut Command, input_vec: &[String]) {
     }
 
 }
+*/
+
+fn add_args_and_redirect(input_vec: &mut Vec<String>)
+ -> (Option::<File>, Option::<File>){
+    let mut state = 0;
+    let mut append = false;
+    let mut keep = vec![false; input_vec.len()]; 
+
+    let mut stdout_file = Option::<File>::None;
+    let mut stderr_file = Option::<File>::None;
+    for arg_and_keep_val in input_vec.iter().zip(keep.iter_mut()).skip(1) {
+        let (arg, keep_val) = arg_and_keep_val;
+        loop {
+            match state {
+                0 => {
+                    if arg == ">" || arg == "1>" {
+                        state = 1;
+                    } else if arg == ">>" || arg == "1>>" {
+                        state = 1;
+                        append = true;
+                    } else if arg == "2>" {
+                        state = 2;
+                    } else if arg == "2>>" {
+                        state = 2;
+                        append = true;
+                    }else {
+                        *keep_val = true;
+                        // cmd.arg(arg); 
+                    }
+                },
+                1 =>  {
+                    state = 0;
+                    let file = match OpenOptions::new()
+                            .write(true)
+                            .create(true)
+                            .append(append)
+                            .truncate(!append)
+                            .open(arg)  {
+                        Ok(f) => f,
+                        Err(e) => {
+                            println!("{e}");
+                            break;
+                        },
+                    };
+
+                    stdout_file = Some(file);
+                    //cmd.stdout(file);
+                    append = false;
+                },
+                2 => {
+                    state = 0;
+                    let file = match OpenOptions::new()
+                            .write(true)
+                            .create(true)
+                            .append(append)
+                            .truncate(!append)
+                            .open(arg)  {
+                        Ok(f) => f,
+                        Err(e) => {
+                            println!("{e}");
+                            break;
+                        },
+                    };
+                    stderr_file = Some(file);
+                    //cmd.stderr(file);
+                    append = false;
+                },
+                _ => {
+                    println!("Unknown state!");
+                    state = 0;
+                }
+            }
+
+            break;
+        }
+    }
+
+    let mut keep_iter = keep.iter();
+    input_vec.retain(|_| *keep_iter.next().unwrap());
+
+    if state == 1 {
+        println!("Syntax error near unexpected token 'newline'!");
+    }
+
+    (stdout_file, stderr_file)
+
+}
 
 fn process_exit(my_shell: &mut MyShell) {
     my_shell.on_exit();
     std::process::exit(0);
 }
 
-fn process_echo(input: &[String]) {
-    if input.len() <= 1 {
+fn process_echo(input_vec: &[String], opt_writer: Option<PipeWriter>,
+    opt_stdout: Option<File>) {
+    if input_vec.is_empty() {
         return;
     }
 
-    input.iter()
-        .skip(1)
-        .for_each(|arg| print!("{arg} "));
-    println!();
+    let mut msg = input_vec.iter()
+        .fold(String::new(), |a, c| a + &c + " ");
+    msg.pop(); /* Last space */
+    msg.push('\n');
+    print_msg(msg, opt_writer, opt_stdout);
 }
 
 fn find_exe(file_name: &str) -> Option<fs::DirEntry> {
@@ -579,52 +695,57 @@ fn find_exe(file_name: &str) -> Option<fs::DirEntry> {
     it
 }
 
-fn print_msg(msg: String, opt_writer: Option<PipeWriter>) {
+fn print_msg(msg: String, opt_writer: Option<PipeWriter>, opt_stdout: Option<File>) {
+    if let Some(mut f) = opt_stdout {
+        f.write_all(msg.as_bytes());
+        return;
+    }
+
     match opt_writer {
         Some(mut writer) => { let _ = writer.write(msg.as_bytes()); },
-        None => { println!("{}", msg); }
+        None => { print!("{}", msg); }
     }
 }
 
-fn process_type(input: &[String], opt_writer: Option<PipeWriter>) {
+fn process_type(input: &[String], opt_writer: Option<PipeWriter>,
+    opt_stdout: Option<File>) {
 
-    let Some(first) = input.get(1) else {
+    let Some(first) = input.get(0) else {
         /* No arguments were passed to type. */
         return;
     };
 
     let builtins = ["exit", "echo", "type", "pwd", "cd", "history"];
     let msg = match builtins.iter().any(|cmd| first == cmd) {
-        true =>  format!("{} is a shell builtin", first),
+        true =>  format!("{} is a shell builtin\n", first),
         false => {
             match find_exe(first) {
-                Some(entry) => format!("{first} is {}", entry.path().to_string_lossy()),
-                None => format!("{}: not found", first),
+                Some(entry) => format!("{first} is {}\n", entry.path().to_string_lossy()),
+                None => format!("{}: not found\n", first),
             }
         }
     };
 
 
-    print_msg(msg, opt_writer);
+    print_msg(msg, opt_writer, opt_stdout);
 }
 
 fn process_history_list_all(my_shell: &mut MyShell, 
-    opt_writer: Option<PipeWriter>) {
+    opt_writer: Option<PipeWriter>, opt_stdout: Option<File>) {
 
     let history = my_shell.editor.history();
-    let mut msg = history
+    let msg = history
                 .iter()
                 .enumerate()
                 .map(|(i, cmd)| (i+1, cmd))
                 .map(|(i, cmd)| format!("    {i}  {cmd}\n"))
                 .fold(String::new(), |a,c| a + &c);
-    msg.pop(); /* Remove the last newline */
-    print_msg(msg, opt_writer);
+    print_msg(msg, opt_writer, opt_stdout);
 
 }
 
 fn process_history_list_n(my_shell: &mut MyShell,
-    opt_writer: Option<PipeWriter>,
+    opt_writer: Option<PipeWriter>, opt_stdout: Option<File>,
     n_cmds: usize) {
 
     let history = my_shell.editor.history();
@@ -634,19 +755,18 @@ fn process_history_list_n(my_shell: &mut MyShell,
                 .map(|(i, cmd)| (i+1, cmd))
                 .map(|(i, cmd)| format!("    {i}  {cmd}\n"))
                 .collect::<Vec<String>>();
-    let mut msg = full
+    let msg = full
             .iter()
             .rev()
             .take(n_cmds)
             .rev()
             .fold(String::new(), |a, c| a + &c);
-    msg.pop(); /* Remove the last newline */
-    print_msg(msg, opt_writer);
+    print_msg(msg, opt_writer, opt_stdout);
 
 }
 
 fn process_history_load(input_vec: &Vec<String>, my_shell: &mut MyShell) {
-    let Some(history_file) = input_vec.get(2) else {
+    let Some(history_file) = input_vec.get(1) else {
         return;
     };
 
@@ -678,7 +798,7 @@ fn process_history_write_02(history_file: &String, my_shell: &mut MyShell) {
 
 fn process_history_write(input_vec: &Vec<String>, my_shell: &mut MyShell) {
 
-    let Some(history_file) = input_vec.get(2) else {
+    let Some(history_file) = input_vec.get(1) else {
         return;
     };
     process_history_write_02(&history_file, my_shell);
@@ -687,7 +807,7 @@ fn process_history_write(input_vec: &Vec<String>, my_shell: &mut MyShell) {
 
 fn process_history_append(input_vec: &Vec<String>, my_shell: &mut MyShell) {
     let history = my_shell.editor.history();
-    let Some(history_file) = input_vec.get(2) else {
+    let Some(history_file) = input_vec.get(1) else {
         return;
     };
 
@@ -716,13 +836,13 @@ fn process_history_append(input_vec: &Vec<String>, my_shell: &mut MyShell) {
 }
 
 fn process_history(input_vec: &Vec<String>, my_shell: &mut MyShell, 
-    opt_writer: Option<PipeWriter>) {
+    opt_writer: Option<PipeWriter>, opt_stdout: Option<File>) {
 
     let cmd_type; /* 0: list all, 1: list last n, 2: load, 3: write, 4: append*/
     let mut n_cmds = 0;
 
     loop {
-        let Some(first_arg) = input_vec.get(1) else {
+        let Some(first_arg) = input_vec.get(0) else {
             cmd_type = 0;
             break;
         };
@@ -744,9 +864,9 @@ fn process_history(input_vec: &Vec<String>, my_shell: &mut MyShell,
     }
 
     if 0 == cmd_type {
-        process_history_list_all(my_shell, opt_writer);
+        process_history_list_all(my_shell, opt_writer, opt_stdout);
     } else if 1 == cmd_type {
-        process_history_list_n(my_shell, opt_writer, n_cmds);
+        process_history_list_n(my_shell, opt_writer, opt_stdout, n_cmds);
     } else if 2 == cmd_type {
         process_history_load(input_vec, my_shell);
     } else if 3 == cmd_type {
@@ -756,7 +876,7 @@ fn process_history(input_vec: &Vec<String>, my_shell: &mut MyShell,
     }
 }
 
-fn process_pwd(opt_writer: Option<PipeWriter>) {
+fn process_pwd(opt_writer: Option<PipeWriter>, opt_stdout: Option<File>) {
     let path = match env::current_dir() {
         Ok(path) => path,
         Err(e) => {
@@ -765,13 +885,14 @@ fn process_pwd(opt_writer: Option<PipeWriter>) {
         },
     };
 
-    let msg = format!("{}", path.display());
+    let msg = format!("{}\n", path.display());
 
-    print_msg(msg, opt_writer);
+    print_msg(msg, opt_writer, opt_stdout);
 }
 
-fn process_cd(input: &[String], opt_writer: Option<PipeWriter>) {
-    let Some(new_dir) = input.get(1) else {
+fn process_cd(input: &[String], opt_writer: Option<PipeWriter>,
+    opt_stdout: Option<File>) {
+    let Some(new_dir) = input.get(0) else {
         /* No arguments were passed to type. */
         return;
     };
@@ -779,8 +900,8 @@ fn process_cd(input: &[String], opt_writer: Option<PipeWriter>) {
     let mut new_dir = new_dir.clone();
     if new_dir == "~" {
         let Some(home) = env::home_dir() else {
-            let msg = String::from("cd: ~: Failed to get home directory");
-            print_msg(msg, opt_writer);
+            let msg = String::from("cd: ~: Failed to get home directory\n");
+            print_msg(msg, opt_writer, opt_stdout);
             return;
         };
         new_dir = home.to_string_lossy().into_owned();
@@ -793,9 +914,9 @@ fn process_cd(input: &[String], opt_writer: Option<PipeWriter>) {
         Ok(_) => (),
         Err(e) => {
              if e.kind() == std::io::ErrorKind::NotFound {
-                 msg = format!("cd: {}: No such file or directory", new_dir)
+                 msg = format!("cd: {}: No such file or directory\n", new_dir)
              } else {
-                 msg = format!("cd: {}: {}", new_dir, e);
+                 msg = format!("cd: {}: {}\n", new_dir, e);
              }
         }
     }
@@ -803,7 +924,7 @@ fn process_cd(input: &[String], opt_writer: Option<PipeWriter>) {
         return;
     }
 
-    print_msg(msg, opt_writer);
+    print_msg(msg, opt_writer, opt_stdout);
 }
 
 
@@ -831,6 +952,7 @@ impl TabEventHandler {
         //println!("No. of dirs in PATH: {}", path_value.split(":").count());
 
         let db = path_value.split(":")
+                    .take(7)
                     .map(fs::read_dir)
                     .filter_map(|res| res.ok())
                     .flatten()
@@ -985,7 +1107,7 @@ impl ConditionalEventHandler for TabEventHandler {
     }
 }
 
-fn process_shell_cmds(shell_cmds: &Vec<ShellCommand>, my_shell: &mut MyShell) {
+fn process_shell_cmds(shell_cmds: &mut Vec<ShellCommand>, my_shell: &mut MyShell) {
         let mut children = Vec::<Option<Child>>::new();
         let mut shell_cmd;
         let mut opt_child;
@@ -1007,7 +1129,7 @@ fn process_shell_cmds(shell_cmds: &Vec<ShellCommand>, my_shell: &mut MyShell) {
                 },
             };
 
-            shell_cmd = shell_cmds.get(i).unwrap();
+            shell_cmd = shell_cmds.get_mut(i).unwrap();
             opt_child = shell_cmd.process_cmdline
                                         (prev_pipe_reader, 
                                          next_pipe_writer,
@@ -1076,7 +1198,7 @@ fn main() -> ExitCode {
     }
 
     let mut my_shell = MyShell {
-        editor: editor,
+        editor,
         n_cmds_written: 0,
         history_file_name,
     };
