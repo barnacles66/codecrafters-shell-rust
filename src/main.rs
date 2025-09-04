@@ -359,16 +359,18 @@ impl ShellCommand {
         let Some(history_file) = input_vec.get(2) else {
             return;
         };
-        process_history_write_02(history_file, my_shell);
+        process_history_write_02(history_file, 0, false, my_shell);
 
     }
 
     fn process_history_append(&self, input_vec: &[String], my_shell: &mut MyShell) {
-        let history = my_shell.editor.history();
+        //let history = my_shell.editor.history();
         let Some(history_file) = input_vec.get(2) else {
             return;
         };
 
+        process_history_write_02(history_file, my_shell.n_cmds_written, true, my_shell);
+        /*
         let Ok(mut f) = OpenOptions::new().append(true).open(history_file) else {
             eprintln!("{history_file}: Failed to open history file in append mode!");
             return;
@@ -395,6 +397,7 @@ impl ShellCommand {
         if let Err(e) = f.flush() {
             eprintln!("{history_file}: Failed to flush contents to history file: {e}");
         };
+        */
     }
 
     fn process_history(&self, my_shell: &mut MyShell, 
@@ -484,26 +487,43 @@ impl ShellCommand {
     }
 }
 
-fn process_history_write_02(history_file: &String, my_shell: &mut MyShell) {
+fn process_history_write_02(history_file: &String, skip_cmds: usize, 
+                                append: bool,
+                                my_shell: &mut MyShell) {
     let history = my_shell.editor.history();
-    let Ok(mut f) = File::create(history_file) else {
-        eprintln!("{history_file}: Failed to create history file!");
+    
+    let mut open_options = OpenOptions::new();
+    match append {
+        false => open_options.write(true).create(true),
+        true => open_options.append(true),
+    };
+
+    let Ok(mut f) = open_options.open(history_file) else {
+        eprintln!("{history_file}: Failed to open history file!");
         return;
     };
 
     let mut n_written = 0;
-    for cmd in history {
-        let entry = format!("{cmd}\n");
-        let Ok(_) = f.write_all(entry.as_bytes()) else {
-            break;
-        };
-        n_written += 1;
+    let res = history
+                .iter()
+                .skip(skip_cmds)
+                .map(|cmd| format!("{cmd}\n"))
+                .try_for_each(|entry| {
+                    let res = f.write_all(entry.as_bytes());
+                    if res.is_ok() {
+                        n_written += 1;
+                    }
+                    res
+                });
+    if let Err(e) = res {
+        eprintln!("Failed to append all entries to history file: {e}");
     }
-    my_shell.n_cmds_written = n_written;
-    match f.flush() {
-        Ok(_) => (),
-        Err(e) => {eprintln!("{history_file}: Failed to flush contents to history file: {e}");}
-    }
+    my_shell.n_cmds_written += n_written;
+
+
+    if let Err(e) = f.flush() {
+        eprintln!("{history_file}: Failed to flush contents to history file: {e}");
+    };
 
 }
 
@@ -912,7 +932,7 @@ impl TabEventHandler {
         matches
     }
 
-    fn common_prefix(matches: &Vec<&String>) -> String {
+    fn common_prefix(matches: &[&String]) -> String {
         let Some(shortest_match) = matches.first() else {
             return String::new();
         };
@@ -1080,7 +1100,7 @@ impl MyShell {
     fn on_exit(&mut self) {
         if !self.history_file_name.is_empty() {
             let hfile = self.history_file_name.clone();
-            process_history_write_02(&hfile, self);
+            process_history_write_02(&hfile, 0, false, self);
         }
     }
 }
@@ -1163,3 +1183,5 @@ fn main() -> ExitCode {
 
     ExitCode::from(1)
 }
+
+/* Next: Merge append and write to history functions, skip(n) and skip(0) */

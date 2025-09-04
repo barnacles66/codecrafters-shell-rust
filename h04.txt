@@ -1,6 +1,8 @@
+cat h04.txt
+ls
+history -a h04.txt
 ls
 date
-echo
-history -w h04.txt
+man
 cat h04.txt
 history -a h04.txt
