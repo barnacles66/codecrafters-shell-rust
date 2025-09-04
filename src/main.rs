@@ -1,4 +1,3 @@
-#![allow(unused_imports)]
 #![allow(clippy::never_loop)]
 
 use std::option::Option;
@@ -12,13 +11,10 @@ use rustyline::{DefaultEditor, KeyCode, KeyEvent, Config};
 use rustyline::error::ReadlineError;
 use rustyline::{
     Cmd, ConditionalEventHandler, Event, EventContext,
-    EventHandler, RepeatCount, Modifiers,
+    EventHandler, RepeatCount, 
 };
-use rustyline::history::DefaultHistory;
 
-use std::io::{Read, Write, pipe, PipeReader, PipeWriter};
-use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::io::{Write, pipe, PipeReader, PipeWriter};
 
 #[derive (Debug)]
 enum TokenType {
@@ -478,15 +474,12 @@ impl ShellCommand {
 
         let res = env::set_current_dir(&new_dir);
 
-        match res {
-            Ok(_) => return,
-            Err(e) => {
-                let msg = match e.kind() {
-                    std::io::ErrorKind::NotFound => format!("cd: {}: No such file or directory\n", new_dir),
-                    _ =>  format!("cd: {}: {}\n", new_dir, e),
-                };
-                self.print_msg(msg, opt_writer, opt_stdout);
-            }
+        if let Err(e) = res {
+            let msg = match e.kind() {
+                std::io::ErrorKind::NotFound => format!("cd: {}: No such file or directory\n", new_dir),
+                _ =>  format!("cd: {}: {}\n", new_dir, e),
+            };
+            self.print_msg(msg, opt_writer, opt_stdout);
         }
     }
 }
@@ -933,7 +926,7 @@ impl TabEventHandler {
                     (common, found)
             })
             .find(|(_common, found)| *found)
-            .unwrap_or_else(|| ("", false))
+            .unwrap_or( ("", false) )
             .0
             .to_string()
 
