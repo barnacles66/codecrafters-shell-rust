@@ -257,7 +257,11 @@ impl ShellCommand {
         }
 
         match opt_writer {
-            Some(mut writer) => { let _ = writer.write(msg.as_bytes()); },
+            Some(mut writer) => { 
+                if let Err(e) = writer.write(msg.as_bytes()) {
+                    eprintln!("Failed to write msg to pipe: {e}");
+                }
+            },
             None => { print!("{}", msg); }
         }
     }
@@ -351,7 +355,9 @@ impl ShellCommand {
             return;
         };
 
-        let _ = my_shell.editor.load_history(history_file);
+        if let Err(e) = my_shell.editor.load_history(history_file) {
+            eprintln!("Failed to load history to the editor: {e}");
+        }
     }
 
     fn process_history_write(&self, input_vec: &[String], my_shell: &mut MyShell) {
@@ -1168,7 +1174,9 @@ fn main() -> ExitCode {
             input.clear();
             continue;
         }
-        let _ = my_shell.editor.add_history_entry(trimmed); 
+        if let Err(e)  = my_shell.editor.add_history_entry(trimmed) {
+            eprintln!("Failed to add history entry to editor: {e}");
+        }
 
         let mut sm = StateMachine::new();
         sm.process_input(trimmed);
@@ -1183,5 +1191,3 @@ fn main() -> ExitCode {
 
     ExitCode::from(1)
 }
-
-/* Next: Merge append and write to history functions, skip(n) and skip(0) */
