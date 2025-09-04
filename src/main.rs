@@ -133,9 +133,9 @@ impl ShellCommand {
             Ok(ch) => ch,
             Err(e) => {
                 if e.kind() == std::io::ErrorKind::NotFound {
-                    println!("{}: command not found", first);
+                    println!("{first}: command not found");
                 } else {
-                    println!("{e}");
+                    println!("{first}: {e}");
                 }
                 return None;
             }
@@ -185,7 +185,7 @@ impl ShellCommand {
                                 .open(arg)  {
                             Ok(f) => f,
                             Err(e) => {
-                                eprintln!("{e}");
+                                eprintln!("{arg}: {e}");
                                 break;
                             },
                         };
@@ -203,7 +203,7 @@ impl ShellCommand {
                                 .open(arg)  {
                             Ok(f) => f,
                             Err(e) => {
-                                eprintln!("{e}");
+                                eprintln!("{arg}: {e}");
                                 break;
                             },
                         };
@@ -211,7 +211,7 @@ impl ShellCommand {
                         append = false;
                     },
                     _ => {
-                        eprintln!("Unknown state!");
+                        eprintln!("{state}: Unknown state!");
                         state = 0;
                     }
                 }
@@ -373,7 +373,7 @@ impl ShellCommand {
         };
 
         let Ok(mut f) = OpenOptions::new().append(true).open(history_file) else {
-            eprintln!("Failed to open history file in append mode!");
+            eprintln!("{history_file}: Failed to open history file in append mode!");
             return;
         };
 
@@ -392,7 +392,7 @@ impl ShellCommand {
 
         match f.flush() {
             Ok(_) => (),
-            Err(e) => {eprintln!("Failed to flush contents to history file: {e}");}
+            Err(e) => {eprintln!("{history_file}: Failed to flush contents to history file: {e}");}
         }
     }
 
@@ -443,7 +443,7 @@ impl ShellCommand {
         let path = match env::current_dir() {
             Ok(path) => path,
             Err(e) => {
-                eprintln!("Failed to get current dir: {e}");
+                eprintln!("pwd: Failed to get current dir: {e}");
                 return;
             },
         };
@@ -495,7 +495,7 @@ impl ShellCommand {
 fn process_history_write_02(history_file: &String, my_shell: &mut MyShell) {
     let history = my_shell.editor.history();
     let Ok(mut f) = File::create(history_file) else {
-        eprintln!("Failed to create history file!");
+        eprintln!("{history_file}: Failed to create history file!");
         return;
     };
 
@@ -510,7 +510,7 @@ fn process_history_write_02(history_file: &String, my_shell: &mut MyShell) {
     my_shell.n_cmds_written = n_written;
     match f.flush() {
         Ok(_) => (),
-        Err(e) => {eprintln!("Failed to flush contents to history file: {e}");}
+        Err(e) => {eprintln!("{history_file}: Failed to flush contents to history file: {e}");}
     }
 
 }
