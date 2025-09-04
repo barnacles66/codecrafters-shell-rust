@@ -185,7 +185,7 @@ impl ShellCommand {
                                 .open(arg)  {
                             Ok(f) => f,
                             Err(e) => {
-                                println!("{e}");
+                                eprintln!("{e}");
                                 break;
                             },
                         };
@@ -203,7 +203,7 @@ impl ShellCommand {
                                 .open(arg)  {
                             Ok(f) => f,
                             Err(e) => {
-                                println!("{e}");
+                                eprintln!("{e}");
                                 break;
                             },
                         };
@@ -211,7 +211,7 @@ impl ShellCommand {
                         append = false;
                     },
                     _ => {
-                        println!("Unknown state!");
+                        eprintln!("Unknown state!");
                         state = 0;
                     }
                 }
@@ -224,7 +224,7 @@ impl ShellCommand {
         self.get_mut_args().retain(|_| *keep_iter.next().unwrap());
 
         if state == 1 {
-            println!("Syntax error near unexpected token 'newline'!");
+            eprintln!("Syntax error near unexpected token 'newline'!");
         }
 
         (stdout_file, stderr_file)
@@ -251,7 +251,6 @@ impl ShellCommand {
         self.print_msg(msg, opt_writer, opt_stdout);
     }
 
-
     fn print_msg(&self, msg: String, opt_writer: Option<PipeWriter>, opt_stdout: Option<File>) {
         if let Some(mut f) = opt_stdout {
             let _ = f.write_all(msg.as_bytes());
@@ -268,7 +267,7 @@ impl ShellCommand {
         let path_value = match env::var("PATH") {
             Ok(value) => value,
             Err(e) => {
-                println!("Failed to get $PATH: {e}");
+                eprintln!("Failed to get $PATH: {e}");
                 "".to_string()
             },
         };
@@ -358,7 +357,6 @@ impl ShellCommand {
         let _ = my_shell.editor.load_history(history_file);
     }
 
-
     fn process_history_write(&self, input_vec: &[String], my_shell: &mut MyShell) {
 
         let Some(history_file) = input_vec.get(2) else {
@@ -375,7 +373,7 @@ impl ShellCommand {
         };
 
         let Ok(mut f) = OpenOptions::new().append(true).open(history_file) else {
-            println!("Failed to open history file in append mode!");
+            eprintln!("Failed to open history file in append mode!");
             return;
         };
 
@@ -497,7 +495,7 @@ impl ShellCommand {
 fn process_history_write_02(history_file: &String, my_shell: &mut MyShell) {
     let history = my_shell.editor.history();
     let Ok(mut f) = File::create(history_file) else {
-        println!("Failed to create history file!");
+        eprintln!("Failed to create history file!");
         return;
     };
 
@@ -857,11 +855,10 @@ impl StateMachine {
         //println!("Args: {v:?}");
     }
 
-    fn get_shell_cmds(&mut self) -> &mut Vec<ShellCommand> {
-        &mut self.shell_cmds
+    fn get_shell_cmds(self) -> Vec<ShellCommand> {
+        self.shell_cmds
     }
 }
-
 
 struct TabEventHandler {
     exe_db: Vec<String>,
@@ -878,7 +875,7 @@ impl TabEventHandler {
         let path_value = match env::var("PATH") {
             Ok(value) => value,
             Err(e) => {
-                println!("Failed to get $PATH: {e}");
+                eprintln!("Failed to get $PATH: {e}");
                 "".to_string()
             },
         };
@@ -1042,21 +1039,20 @@ impl ConditionalEventHandler for TabEventHandler {
     }
 }
 
-fn process_shell_cmds(shell_cmds: &mut [ShellCommand], my_shell: &mut MyShell) {
-    let mut children = Vec::<Option<Child>>::new();
-    let mut shell_cmd;
+fn process_shell_cmds(mut shell_cmds: Vec<ShellCommand>, my_shell: &mut MyShell) {
+    let mut children = Vec::<Option<Child>>::with_capacity(shell_cmds.len());
     let mut opt_child;
-    let (mut prev_pipe_reader, mut prev_pipe_writer);
-    let mut next_pipe_writer = Option::<PipeWriter>::None; 
+    let (mut left_pipe_reader, mut left_pipe_writer);
+    let mut right_pipe_writer = Option::<PipeWriter>::None; 
 
-    for i in (0..shell_cmds.len()).rev() {
-        (prev_pipe_reader, prev_pipe_writer) = match i {
-            0 => { (None, None)},
-            _ => {
+    while let Some(mut shell_cmd) = shell_cmds.pop() {
+        (left_pipe_reader, left_pipe_writer) = match shell_cmds.is_empty() {
+            true => { (None, None)},
+            false => {
                 let (pipe_reader, pipe_writer) = match pipe() {
                     Ok((reader, writer)) => (reader, writer),
                     Err(e) => {
-                        println!("Failed to create a pipe: {e}");
+                        eprintln!("Failed to create a pipe: {e}");
                         break;
                     }
                 };
@@ -1064,19 +1060,18 @@ fn process_shell_cmds(shell_cmds: &mut [ShellCommand], my_shell: &mut MyShell) {
             },
         };
 
-        shell_cmd = shell_cmds.get_mut(i).unwrap();
         opt_child = shell_cmd.process_cmdline
-                                    (prev_pipe_reader, 
-                                     next_pipe_writer,
+                                    (left_pipe_reader, 
+                                     right_pipe_writer,
                                      my_shell);
         children.push(opt_child);
-        next_pipe_writer = prev_pipe_writer;
+        right_pipe_writer = left_pipe_writer;
     }
 
     while let Some(opt_child) = children.pop() {
         if let Some(mut child) = opt_child {
             if let Err(e) =  child.wait() { 
-               println!("{e}"); 
+               eprintln!("{e}"); 
             }
         }
     }
@@ -1105,7 +1100,7 @@ fn main() -> ExitCode {
         .build();
 
     let Ok(mut editor) = DefaultEditor::with_config(config) else {
-        println!("Failed to create a rustyline editor.");
+        eprintln!("Failed to create a rustyline editor.");
         return ExitCode::from(1);
     };
 
@@ -1120,7 +1115,7 @@ fn main() -> ExitCode {
             match editor.load_history(&history_file_name) {
                 Ok(_) => (),
                 Err(e) => {
-                    println!("Failed to load history from {history_file_name}: {e}");
+                    eprintln!("Failed to load history from {history_file_name}: {e}");
                 },
             }
         },
