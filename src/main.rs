@@ -88,7 +88,7 @@ impl ShellCommand {
         builtins.iter().any(|cmd| first == *cmd) 
     }
 
-    fn process_cmdline(&mut self, reader: Option<PipeReader>,
+    fn process_cmdline(mut self, reader: Option<PipeReader>,
         writer: Option<PipeWriter>,
         my_shell: &mut MyShell) -> Option<Child> {
 
@@ -252,8 +252,11 @@ impl ShellCommand {
     }
 
     fn print_msg(&self, msg: String, opt_writer: Option<PipeWriter>, opt_stdout: Option<File>) {
+
         if let Some(mut f) = opt_stdout {
-            let _ = f.write_all(msg.as_bytes());
+            if let Err(e) = f.write_all(msg.as_bytes()) {
+                eprintln!("Failed to write msg from a builtin: {e}");
+            }
             return;
         }
 
@@ -268,7 +271,7 @@ impl ShellCommand {
             Ok(value) => value,
             Err(e) => {
                 eprintln!("Failed to get $PATH: {e}");
-                "".to_string()
+                return None;
             },
         };
 
@@ -299,8 +302,7 @@ impl ShellCommand {
             return;
         };
 
-        let builtins = ["exit", "echo", "type", "pwd", "cd", "history"];
-        let msg = match builtins.iter().any(|cmd| first == cmd) {
+        let msg = match self.is_builtin(first) {
             true =>  format!("{} is a shell builtin\n", first),
             false => {
                 match self.find_exe(first) {
@@ -309,7 +311,6 @@ impl ShellCommand {
                 }
             }
         };
-
 
         self.print_msg(msg, opt_writer, opt_stdout);
     }
@@ -377,23 +378,27 @@ impl ShellCommand {
             return;
         };
 
-        let history = history
-                         .iter()
-                         .skip(my_shell.n_cmds_written);
         let mut n_written = 0;
-        for cmd in history {
-            let entry = format!("{cmd}\n");
-            let Ok(_) = f.write_all(entry.as_bytes()) else {
-                break;
-            };
-            n_written += 1;
+        let res = history
+                    .iter()
+                    .skip(my_shell.n_cmds_written)
+                    .map(|cmd| format!("{cmd}\n"))
+                    .try_for_each(|entry| {
+                        let res = f.write_all(entry.as_bytes());
+                        if res.is_ok() {
+                            n_written += 1;
+                        }
+                        res
+                    });
+        if let Err(e) = res {
+            eprintln!("Failed to append all entries to history file: {e}");
         }
         my_shell.n_cmds_written += n_written;
 
-        match f.flush() {
-            Ok(_) => (),
-            Err(e) => {eprintln!("{history_file}: Failed to flush contents to history file: {e}");}
-        }
+
+        if let Err(e) = f.flush() {
+            eprintln!("{history_file}: Failed to flush contents to history file: {e}");
+        };
     }
 
     fn process_history(&self, my_shell: &mut MyShell, 
@@ -473,22 +478,16 @@ impl ShellCommand {
 
         let res = env::set_current_dir(&new_dir);
 
-        let mut msg = String::new();
         match res {
-            Ok(_) => (),
+            Ok(_) => return,
             Err(e) => {
-                 if e.kind() == std::io::ErrorKind::NotFound {
-                     msg = format!("cd: {}: No such file or directory\n", new_dir)
-                 } else {
-                     msg = format!("cd: {}: {}\n", new_dir, e);
-                 }
+                let msg = match e.kind() {
+                    std::io::ErrorKind::NotFound => format!("cd: {}: No such file or directory\n", new_dir),
+                    _ =>  format!("cd: {}: {}\n", new_dir, e),
+                };
+                self.print_msg(msg, opt_writer, opt_stdout);
             }
         }
-        if msg.is_empty() {
-            return;
-        }
-
-        self.print_msg(msg, opt_writer, opt_stdout);
     }
 }
 
@@ -921,22 +920,23 @@ impl TabEventHandler {
     }
 
     fn common_prefix(matches: &Vec<&String>) -> String {
-        let Some(prefix) = matches.first() else {
+        let Some(shortest_match) = matches.first() else {
             return String::new();
         };
-        //println!("prefix: {}", prefix);
+        //println!("shortest_match: {}", shortest_match);
 
-        for i in (0..=prefix.len()).rev() {
-            let common = prefix.get(0..i).unwrap();
-            //println!("i: {i}, common: {common}");
-            let found = matches.iter()
-                            .all(|s| s.starts_with(common));
-            if found {
-                return common.to_string();
-            }
-        }
+        (0..=shortest_match.len())
+            .rev()
+            .map(|i| shortest_match.get(0..i).unwrap())
+            .map(|common| {
+                    let found = matches.iter().all(|s| s.starts_with(common));
+                    (common, found)
+            })
+            .find(|(_common, found)| *found)
+            .unwrap_or_else(|| ("", false))
+            .0
+            .to_string()
 
-        String::new()
     }
 
     fn get_key_code(evt: &Event) -> Option<KeyCode> {
@@ -1045,7 +1045,7 @@ fn process_shell_cmds(mut shell_cmds: Vec<ShellCommand>, my_shell: &mut MyShell)
     let (mut left_pipe_reader, mut left_pipe_writer);
     let mut right_pipe_writer = Option::<PipeWriter>::None; 
 
-    while let Some(mut shell_cmd) = shell_cmds.pop() {
+    while let Some(shell_cmd) = shell_cmds.pop() {
         (left_pipe_reader, left_pipe_writer) = match shell_cmds.is_empty() {
             true => { (None, None)},
             false => {
